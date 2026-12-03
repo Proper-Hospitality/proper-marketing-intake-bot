@@ -75,7 +75,10 @@ describe("per-channel intake flow", () => {
       requestType: "Web",
       taskType: "Bug Fix",
     });
-    expect(simplifiedOutcome.kind).toBe("hard_question");
+    expect(simplifiedOutcome.kind).toBe("task_question");
+    if (simplifiedOutcome.kind === "task_question") expect(simplifiedOutcome.id).toBe("web:details");
+    expect(simplified.draft.approver).toBe("Elizabeth Van Bergen");
+    expect(simplified.draft.webLane).toBe(true);
     expect(simplified.draft.intakeFlow).toBe("simplified");
   });
 

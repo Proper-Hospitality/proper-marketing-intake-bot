@@ -2,6 +2,7 @@ import {
   buildIntakeFieldUpdates,
   COMPLETION_DATE_GID,
   FIELD_UPDATE_ORDER,
+  PRIORITY_FIELD_GID,
   PROJECT_GID,
   PROPERTY_FIELD_GID,
   REQUEST_TYPE_FIELD_GID,
@@ -425,6 +426,112 @@ export async function addDependencies(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   await asanaRequest(fetchImpl, input.token, "POST", `/tasks/${input.taskGid}/addDependencies`, {
     data: { dependencies: input.dependencies },
+  });
+}
+
+export interface WebTaskCreateBody {
+  data: {
+    name: string;
+    notes: string;
+    projects: string[];
+    memberships: Array<{ project: string; section: string }>;
+    custom_fields: Record<string, string | string[]>;
+    due_on?: string;
+  };
+}
+
+/** Web Requests task. No assignee. Intake fields are set after create, same order as the intake board. */
+export function buildWebTaskCreateBody(input: {
+  name: string;
+  notes: string;
+  projectGid: string;
+  sectionGid: string;
+  dueOn?: string;
+}): WebTaskCreateBody {
+  const data: WebTaskCreateBody["data"] = {
+    name: input.name,
+    notes: input.notes,
+    projects: [input.projectGid],
+    memberships: [{ project: input.projectGid, section: input.sectionGid }],
+    custom_fields: {},
+  };
+  if (input.dueOn) data.due_on = input.dueOn;
+  return { data };
+}
+
+export async function createWebRequestTask(input: {
+  name: string;
+  notes: string;
+  projectGid: string;
+  sectionGid: string;
+  dueOn?: string;
+  requestType: RequestType;
+  taskType: string;
+  properties: string[];
+  priorityGid?: string;
+  leadTimeComment?: string;
+  token: string;
+  existingTaskGid?: string;
+  fetchImpl?: typeof fetch;
+  onProgress?: (progress: SubmitProgress) => Promise<void>;
+}): Promise<{ taskGid: string; permalinkUrl: string }> {
+  const updates: Array<{ fieldGid: string; value: string | string[] }> = buildIntakeFieldUpdates({
+    requestType: input.requestType,
+    taskType: input.taskType,
+    properties: input.properties,
+  }).map((update) => ({ fieldGid: update.fieldGid, value: update.value }));
+  if (input.priorityGid) updates.push({ fieldGid: PRIORITY_FIELD_GID, value: input.priorityGid });
+  const fetchImpl = input.fetchImpl ?? fetch;
+  let taskGid = input.existingTaskGid;
+  if (!taskGid) {
+    const created = await asanaRequest<{ data: { gid: string } }>(
+      fetchImpl,
+      input.token,
+      "POST",
+      "/tasks",
+      buildWebTaskCreateBody(input),
+    );
+    taskGid = created.data.gid;
+    await input.onProgress?.({ taskGid, fieldsApplied: 0 });
+  }
+  for (let index = 0; index < updates.length; index += 1) {
+    const update = updates[index];
+    await asanaRequest(fetchImpl, input.token, "PUT", `/tasks/${taskGid}`, {
+      data: { custom_fields: { [update.fieldGid]: update.value } },
+    });
+    await input.onProgress?.({ taskGid, fieldsApplied: index + 1 });
+  }
+  if (input.leadTimeComment) {
+    await asanaRequest(fetchImpl, input.token, "POST", `/tasks/${taskGid}/stories`, {
+      data: { text: input.leadTimeComment },
+    });
+  }
+  const task = await readTask(fetchImpl, input.token, taskGid);
+  return {
+    taskGid,
+    permalinkUrl: task.permalink_url ?? `https://app.asana.com/0/${input.projectGid}/${taskGid}`,
+  };
+}
+
+export async function moveTaskToSection(input: {
+  token: string;
+  taskGid: string;
+  sectionGid: string;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  await asanaRequest(input.fetchImpl ?? fetch, input.token, "POST", `/sections/${input.sectionGid}/addTask`, {
+    data: { task: input.taskGid },
+  });
+}
+
+export async function updateTaskNotes(input: {
+  token: string;
+  taskGid: string;
+  notes: string;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  await asanaRequest(input.fetchImpl ?? fetch, input.token, "PUT", `/tasks/${input.taskGid}`, {
+    data: { notes: input.notes },
   });
 }
 

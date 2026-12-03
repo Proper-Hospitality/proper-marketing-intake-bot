@@ -6,7 +6,7 @@ import {
   viewAttachments,
   type AttachmentInput,
 } from "../intake/attachments.js";
-import { addTaskComment, searchExistingTasks, userFacingAsanaError } from "../intake/asana.js";
+import { addTaskComment, moveTaskToSection, searchExistingTasks, updateTaskNotes, userFacingAsanaError } from "../intake/asana.js";
 import { absorbTurnFacts, contradictsCaptured, keepExactReply, noteResolvedDate, type TurnAttachment } from "../intake/capture.js";
 import { replyToFiledThread } from "../intake/filed-reply.js";
 import { extractDueDate, formatSpokenDate, messageSuppliesDate, resolveDateInput } from "../intake/relative-date.js";
@@ -77,6 +77,7 @@ import { batchHasAnswers, isTeammateChatter, isVagueAnswer, parseBatchAnswers, s
 import { emailAddressee, formatEmailPropertyConfirm } from "../intake/email/present.js";
 import { interpretPropertyConfirm, userCorrectsEmailRequester, userCorrectsEmailType } from "../intake/email/parse.js";
 import { formatOverdueReport, overdueCountsForNames, parseNameList } from "../tasks/overdue.js";
+import { planFiledWebReply, recordWebAnswer } from "../intake/web-requests.js";
 
 export interface LlmContentBlock {
   type: string;
@@ -193,7 +194,12 @@ export async function runIntakeTurn(input: {
       const outcome = applyAnswers(state, {}, today);
       return remember(state, input.userText, renderReply(state, input.slackUser, "", outcome, today));
     }
-    if (isVagueAnswer(input.userText) && state.lastAskedId && state.lastAskedLabel) {
+    if (
+      isVagueAnswer(input.userText)
+      && state.lastAskedId
+      && state.lastAskedLabel
+      && !(state.draft.webLane && state.lastAskedId.startsWith("web:"))
+    ) {
       const id = state.lastAskedId;
       const nudges = { ...(state.unsureNudges ?? {}) };
       nudges[id] = (nudges[id] ?? 0) + 1;
@@ -329,6 +335,56 @@ export async function runIntakeTurn(input: {
 
   if (state.phase === "submitted" && state.taskGid && mentionsActualPrice(input.userText)) {
     return recordPriceOnTask(state, input);
+  }
+  if (state.phase === "submitted" && state.taskUrl && state.draft.webLane) {
+    const plan = planFiledWebReply(
+      state.draft,
+      input.userText,
+      today,
+      /https?:\/\//i.test(input.userText) || (input.attachments ?? []).length > 0,
+      state.taskUrl,
+    );
+    if (plan.comment && input.asanaToken && state.taskGid) {
+      try {
+        await addTaskComment({
+          token: input.asanaToken,
+          taskGid: state.taskGid,
+          text: plan.comment,
+          fetchImpl: input.fetchImpl,
+        });
+      } catch (error) {
+        plan.reply = `${plan.reply}\nI couldn't comment on the Asana task. ${userFacingAsanaError(error)}`;
+      }
+    }
+    if (plan.notes && input.asanaToken && state.taskGid) {
+      try {
+        await updateTaskNotes({
+          token: input.asanaToken,
+          taskGid: state.taskGid,
+          notes: plan.notes,
+          fetchImpl: input.fetchImpl,
+        });
+      } catch (error) {
+        plan.reply = `${plan.reply}\nI couldn't update the Asana description. ${userFacingAsanaError(error)}`;
+      }
+    }
+    if (plan.moveToSectionGid && input.asanaToken && state.taskGid) {
+      try {
+        await moveTaskToSection({
+          token: input.asanaToken,
+          taskGid: state.taskGid,
+          sectionGid: plan.moveToSectionGid,
+          fetchImpl: input.fetchImpl,
+        });
+      } catch (error) {
+        plan.reply = `${plan.reply}\nI couldn't move the task to New. ${userFacingAsanaError(error)}`;
+      }
+    }
+    if (plan.nextAskId) {
+      state.lastAskedId = plan.nextAskId;
+      state.lastAskedLabel = plan.nextAskPrompt;
+    }
+    return remember(state, input.userText, { text: plan.reply });
   }
   if (state.phase === "submitted" && state.taskUrl) {
     const text = await replyToFiledThread({
@@ -968,6 +1024,11 @@ function remember(state: ConversationState, userText: string, reply: AgentReply,
 }
 
 function scriptedIntake(state: ConversationState, userText: string, today: Date): FlowOutcome | undefined {
+  if (state.draft.webLane && state.lastAskedId?.startsWith("web:") && state.phase === "collecting") {
+    const recorded = recordWebAnswer(state.draft, state.lastAskedId, userText, today);
+    if (!recorded.ok) return { kind: "task_question", id: state.lastAskedId, prompt: recorded.prompt };
+    return applyAnswers(state, {}, today);
+  }
   if (state.phase === "creator_studio" || state.phase === "brief_approved" || state.phase === "awaiting_brief_approval") {
     return applyAnswers(state, {}, today);
   }

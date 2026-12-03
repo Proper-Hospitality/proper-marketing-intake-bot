@@ -1,10 +1,31 @@
 import { REQUEST_TYPES, type RequestType } from "./types.js";
 
-/** New Intake Board. Automations live here. Never create the task anywhere else. */
+/** New Intake Board. Classic intake, and simplified creative / CRM / social work, are created here. */
 export const PROJECT_GID = "1217171684008018";
 /** Section: "New requests - Manually Created". */
 export const SECTION_GID = "1217518666052136";
 export const WORKSPACE_GID = "361605662576941";
+
+/**
+ * Web Requests board. Simplified Web and Marketing change requests are created here.
+ * Statuses are sections. The bot never moves a task to Done.
+ */
+export const WEB_REQUESTS_PROJECT_GID = "1220687406141031";
+export const WEB_REQUESTS_SECTION = {
+  new: "1220687435278290",
+  inProgress: "1220687603294806",
+  needsInfo: "1220687550084728",
+  review: "1220687435395116",
+  done: "1220687327604323",
+} as const;
+
+/** Workspace Priority field. Only High is set, and only when a named lead time is missed. */
+export const PRIORITY_FIELD_GID = "1164779722291232";
+export const PRIORITY_OPTION = {
+  High: "1164779722291233",
+  Medium: "1164779722291234",
+  Low: "1164779722291235",
+} as const;
 
 /**
  * Current Marketing Intake Form (Kinsey East, Nov 2026).
