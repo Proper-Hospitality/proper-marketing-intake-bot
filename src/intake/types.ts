@@ -88,8 +88,8 @@ export interface BriefDraft {
   /** Set only for a simplified thread. Classic drafts leave this unset. */
   intakeFlow?: "classic" | "simplified";
   /**
-   * Simplified Web request, filed on the Web Requests board.
-   * Marketing, Creative, CRM, and Social leave this unset.
+   * Simplified Web or Marketing change request, filed on the Web Requests board.
+   * Check Brief, Creative, CRM, and Social leave this unset.
    */
   webLane?: boolean;
   /** High when the needed-by date is inside a named lead time. Otherwise unset. */

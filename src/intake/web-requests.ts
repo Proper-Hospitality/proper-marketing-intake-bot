@@ -64,12 +64,23 @@ export function webConfirmRefusal(env: NodeJS.ProcessEnv = process.env): string 
 }
 
 /**
- * Simplified Web requests only.
- * Marketing, Creative, CRM & Paid, and Social stay on the existing simplified paths.
+ * Simplified Web requests, and the Marketing change-request types from the spec.
+ * Check Brief, Creative, CRM & Paid, and Social stay on the existing paths.
  */
+const WEB_LANE_MARKETING = new Set([
+  "Marketing Plan",
+  "Reporting",
+  "Offers",
+  "Programming & Activations",
+  "Copy Writing",
+  "Listing Health",
+  "Admin / Set Up",
+]);
+
 export function isWebChangeRequest(draft: BriefDraft): boolean {
-  if (draft.requestType !== "Web") return false;
-  return draft.intakeFlow === "simplified" || draft.webLane === true;
+  if (draft.intakeFlow !== "simplified" && !draft.webLane) return false;
+  if (draft.requestType === "Web") return true;
+  return draft.requestType === "Marketing" && WEB_LANE_MARKETING.has(draft.taskType ?? "");
 }
 
 export interface WebAsk {
