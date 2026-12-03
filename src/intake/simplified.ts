@@ -164,7 +164,9 @@ function advanceWebChange(state: SimplifiedState, today: Date): SimplifiedResult
   const ask = nextWebQuestion(draft, today);
   if (ask) {
     state.phase = "collecting";
-    return { kind: "task_question", id: ask.id, prompt: ask.prompt };
+    const note = draft.webCoveredNote;
+    delete draft.webCoveredNote;
+    return { kind: "task_question", id: ask.id, prompt: note ? `${note} ${ask.prompt}` : ask.prompt };
   }
   draft.workSteps = planWorkSteps(draft);
   const priority = priorityFor(draft, today);

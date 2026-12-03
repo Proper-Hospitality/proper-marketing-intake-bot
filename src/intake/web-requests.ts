@@ -114,11 +114,30 @@ export function conflictingPercents(text: string): string[] {
   return [...new Set(found)];
 }
 
-export function absorbWebAnswers(draft: BriefDraft, texts: string[], today = new Date()): void {
-  for (const text of texts) absorbOneWebAnswer(draft, text, today);
+export function absorbWebAnswers(draft: BriefDraft, texts: string[], today = new Date()): string[] {
+  const covered: string[] = [];
+  for (const text of texts) covered.push(...absorbOneWebAnswer(draft, text, today));
   rememberImageAnswer(draft);
+  const before = draft.requestName;
   const title = offerTitle(draft);
-  if (title && genericRequestName(draft.requestName)) draft.requestName = title;
+  if (title && genericRequestName(before) && before !== title) {
+    draft.requestName = title;
+    covered.push(title);
+  }
+  if (covered.length >= 2 && texts.some((text) => looksLikePageCopy(text))) {
+    draft.webCoveredNote = coveredCopyLine(covered);
+  }
+  return covered;
+}
+
+/** One line naming follow-ups the copy already answered. */
+export function coveredCopyLine(phrases: string[]): string | undefined {
+  const unique = [...new Set(phrases.map((phrase) => phrase.trim()).filter(Boolean))];
+  const shown = unique.slice(0, 4);
+  if (shown.length < 2) return undefined;
+  if (shown.length === 2) return `I already have ${shown[0]} and ${shown[1]} from that copy.`;
+  const head = shown.slice(0, -1).join(", ");
+  return `I already have ${head}, and ${shown[shown.length - 1]} from that copy.`;
 }
 
 export function webApproverNote(draft: BriefDraft, threadUrl: string): string {
@@ -948,35 +967,66 @@ function fileNames(draft: BriefDraft): string[] {
     .filter((name): name is string => typeof name === "string" && !/^https?:\/\//i.test(name));
 }
 
-function absorbOneWebAnswer(draft: BriefDraft, text: string, _today: Date): void {
+function absorbOneWebAnswer(draft: BriefDraft, text: string, today: Date): string[] {
+  const covered: string[] = [];
   const urls = captureUrls(text).filter((url) => !isFigmaLink(url));
   if (urls[0] && !fieldFilled(draft, "URL")) {
     setField(draft, "URL", urls[0]);
     if (!draft.whereItGoesLive) draft.whereItGoesLive = urls[0];
+    covered.push("the page");
   }
   if (urls[0] && !fieldFilled(draft, "Where it appears") && /\/offers\//i.test(urls[0])) {
     setField(draft, "Where it appears", "Offers");
   }
   const promo = text.match(/\bpromo(?:tion)?\s*code\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,20})/i);
-  if (promo && !fieldFilled(draft, "Promo or rate code")) setField(draft, "Promo or rate code", promo[1].toUpperCase());
+  if (promo && !fieldFilled(draft, "Promo or rate code")) {
+    const code = promo[1].toUpperCase();
+    setField(draft, "Promo or rate code", code);
+    covered.push(`promo code ${code}`);
+  }
   const rules = text.match(/\brules?\s*(?:&|and)?\s*restrictions?\s*:\s*([\s\S]+)/i);
   if (rules && !fieldFilled(draft, "Rules and restrictions")) {
     setField(draft, "Rules and restrictions", rules[1].replace(/\s+/g, " ").trim());
+    covered.push("the rules");
   }
   if (!copyFilled(draft) && looksLikePageCopy(text)) {
     setField(draft, "Exact copy", text.trim());
     if (draft.copyReady === undefined) draft.copyReady = true;
   }
+  const percents = conflictingPercents(text);
+  if (percents.length === 1 && !fieldFilled(draft, "What's changing")) {
+    setField(draft, "What's changing", `${percents[0]}% off`);
+    covered.push(`${percents[0]}% off`);
+  }
+  const money = text.match(/\$\s?\d+(?:,\d{3})*(?:\.\d{2})?/);
+  if (money && percents.length === 0 && !fieldFilled(draft, "What's changing")) {
+    setField(draft, "What's changing", money[0].replace(/\s+/g, ""));
+    covered.push(money[0].replace(/\s+/g, ""));
+  }
   const change = extractChange(text);
   if (change && !fieldFilled(draft, "What's changing")) setField(draft, "What's changing", change);
   const priceAside = priceBesideUrl(text, urls[0]);
   if (priceAside && !fieldFilled(draft, "What's changing")) setField(draft, "What's changing", priceAside);
+  const needed = text.match(/\b(?:needed by|need this by|due(?: date)?(?: is| on|:)?)\s+([A-Za-z0-9, ]{3,40})/i);
+  if (needed && !draft.requestedCompletionDate) {
+    const resolved = extractDueDate(needed[1], today, { expectingDate: true });
+    if (resolved) {
+      draft.requestedCompletionDate = resolved.iso;
+      covered.push(`needed by ${resolved.iso}`);
+    }
+  }
+  const hold = text.match(/\b(?:cannot|can't) go live until\s+([^.]+)/i);
+  if (hold && !fieldFilled(draft, "Go-live hold")) {
+    setField(draft, "Go-live hold", hold[1].replace(/\s+/g, " ").trim());
+    covered.push("the go-live hold");
+  }
   const only = text.trim().replace(/[.!]+$/, "");
   if (!fieldFilled(draft, "Public or private") && /^(public|private|noindex)$/i.test(only)) {
     setField(draft, "Public or private", /private|noindex/i.test(only) ? "private" : "public");
   }
   const under = only.match(/^under\s+(.{2,40})$/i);
   if (under && !fieldFilled(draft, "Where it appears")) setField(draft, "Where it appears", under[1].trim());
+  return covered;
 }
 
 function looksLikePageCopy(text: string): boolean {

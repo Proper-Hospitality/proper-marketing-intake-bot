@@ -102,6 +102,8 @@ export interface BriefDraft {
   webDeferred?: string[];
   /** Last triage text shown, so the confirm button is not rebuilt when nothing changed. */
   webTriage?: string;
+  /** One-line note of follow-ups already answered by the copy. Shown once, then cleared. */
+  webCoveredNote?: string;
   /** Planned work steps, creative first. */
   workSteps?: string[];
   /** Steps a person said were finished. The bot does not mark them Done in Asana. */

@@ -410,7 +410,11 @@ describe("Elena's page-edit thread", () => {
       llm: { async complete() { throw new Error("the model must not re-ask"); } },
       today: MONDAY,
     });
-    expect(first.text).toBe("What's the page link?");
+    expect(first.text).toMatch(/^I already have .+ from that copy\. What's the page link\?$/);
+    expect(first.text).toMatch(/Gathering Season/);
+    expect(first.text).toMatch(/Q5SALE/);
+    expect(first.text).toMatch(/the rules/);
+    expect(first.text).not.toMatch(/headline, subhead/);
     expect(state.draft.followUps?.["Promo or rate code"]).toBe("Q5SALE");
     expect(state.draft.followUps?.["Rules and restrictions"]).toMatch(/2 nights/);
     expect(state.draft.followUps?.["Exact copy"]).toMatch(/Gathering Season/);
@@ -437,6 +441,46 @@ describe("Elena's page-edit thread", () => {
       today: MONDAY,
     });
     expect(discount.text).toMatch(/30% and 40%/);
+  });
+
+  it("reads a copy answer and skips the page, the price, and the date it already contains", async () => {
+    const state = simplified("C:covered-copy");
+    state.phase = "collecting";
+    state.lastAskedId = "web:details";
+    state.draft = {
+      intakeFlow: "simplified",
+      webLane: true,
+      requestType: "Web",
+      taskType: "Page Edit",
+      properties: ["SMB"],
+      requestName: "Group promo pricing",
+      notes: "Please update this offer.",
+    };
+    const copy = [
+      "*Winter Rate*",
+      "https://shelborne.com/offers/winter-rate",
+      "Up to 25% off stays. Promo Code: WINTER25",
+      "Needed by December 15.",
+    ].join("\n");
+    const reply = await runIntakeTurn({
+      state,
+      userText: copy,
+      slackUser: { id: "U1", name: "Elena Ruiz" },
+      llm: { async complete() { throw new Error("the model must not re-ask"); } },
+      today: MONDAY,
+    });
+    expect(reply.text).toMatch(/^I already have .+ from that copy\. /);
+    expect(reply.text).toMatch(/the page/);
+    expect(reply.text).toMatch(/25% off/);
+    expect(reply.text).toMatch(/needed by 2026-12-15/);
+    expect(reply.text).not.toMatch(/What's the page link\?/);
+    expect(reply.text).not.toMatch(/What is changing\?/);
+    expect(reply.text).not.toMatch(/When do you need this\?/);
+    expect(state.draft.requestName).toBe("Winter Rate");
+    expect(state.draft.followUps?.URL).toContain("shelborne.com/offers/winter-rate");
+    expect(state.draft.followUps?.["What's changing"]).toBe("25% off");
+    expect(state.draft.followUps?.["Promo or rate code"]).toBe("WINTER25");
+    expect(state.draft.requestedCompletionDate).toBe("2026-12-15");
   });
 
   it("counts an image upload with no text as the banner", async () => {
