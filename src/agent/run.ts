@@ -7,7 +7,7 @@ import {
   type AttachmentInput,
 } from "../intake/attachments.js";
 import { addTaskComment, moveTaskToSection, searchExistingTasks, updateTaskNotes, userFacingAsanaError } from "../intake/asana.js";
-import { absorbTurnFacts, contradictsCaptured, keepExactReply, noteResolvedDate, type TurnAttachment } from "../intake/capture.js";
+import { absorbTurnFacts, contradictsCaptured, keepExactReply, noteResolvedDate, rememberAttachment, type TurnAttachment } from "../intake/capture.js";
 import { replyToFiledThread } from "../intake/filed-reply.js";
 import { extractDueDate, formatSpokenDate, messageSuppliesDate, resolveDateInput } from "../intake/relative-date.js";
 import {
@@ -77,7 +77,7 @@ import { batchHasAnswers, isTeammateChatter, isVagueAnswer, parseBatchAnswers, s
 import { emailAddressee, formatEmailPropertyConfirm } from "../intake/email/present.js";
 import { interpretPropertyConfirm, userCorrectsEmailRequester, userCorrectsEmailType } from "../intake/email/parse.js";
 import { formatOverdueReport, overdueCountsForNames, parseNameList } from "../tasks/overdue.js";
-import { planFiledWebReply, recordWebAnswer } from "../intake/web-requests.js";
+import { planFiledWebReply, recordWebAnswer, absorbWebAnswers, ignoreWebAside, nextWebQuestion } from "../intake/web-requests.js";
 
 export interface LlmContentBlock {
   type: string;
@@ -123,6 +123,7 @@ export async function runIntakeTurn(input: {
   attachments?: TurnAttachment[];
   readAttachment?: (file: TurnAttachment) => Promise<string | undefined>;
   slackToken?: string;
+  botUserId?: string;
   rush?: {
     store: import("../store/types.js").Store;
     channel: string;
@@ -136,6 +137,22 @@ export async function runIntakeTurn(input: {
   if (input.slackUser.email && !state.draft.requesterEmail) state.draft.requesterEmail = input.slackUser.email;
   if (input.slackUser.id && !state.draft.requesterSlackId) state.draft.requesterSlackId = input.slackUser.id;
   captureIncomingFiles(state.draft, input.userText, state.lastAskedId);
+
+  if (ignoreWebAside({
+    text: input.userText,
+    webLane: state.draft.webLane,
+    phase: state.phase,
+    botUserId: input.botUserId,
+    pendingQuestion: Boolean(state.lastAskedId?.startsWith("web:")),
+  })) {
+    return { text: "", silent: true };
+  }
+  if (state.draft.webLane && state.phase === "awaiting_confirm") {
+    const prior = state.messages.filter((turn) => turn.role === "user").map((turn) => turn.content);
+    absorbWebAnswers(state.draft, [...prior, input.userText], today);
+    const outcome = applyAnswers(state, {}, today);
+    return remember(state, input.userText, renderReply(state, input.slackUser, "", outcome, today));
+  }
 
   if (isTeammateChatter(input.userText) && state.messages.some((turn) => turn.role === "assistant")) {
     return { text: "", silent: true };
@@ -259,7 +276,7 @@ export async function runIntakeTurn(input: {
     }
   }
   if (state.intakeFlow === "simplified") {
-    const scripted = scriptedIntake(state, input.userText, today);
+    const scripted = scriptedIntake(state, input.userText, today, input.attachments);
     if (scripted) {
       return remember(state, input.userText, renderReply(state, input.slackUser, "", scripted, today));
     }
@@ -556,7 +573,7 @@ export async function runIntakeTurn(input: {
     outcome = applyAnswers(state, {}, today);
     assistantText = "";
   }
-  if (!outcome && state.phase === "awaiting_confirm") {
+  if (!outcome && state.phase === "awaiting_confirm" && !state.draft.webLane) {
     const missingNow = listMissing(state.draft, today);
     if (missingNow.items.length > 0) {
       state.phase = "collecting";
@@ -1023,10 +1040,25 @@ function remember(state: ConversationState, userText: string, reply: AgentReply,
   return reply;
 }
 
-function scriptedIntake(state: ConversationState, userText: string, today: Date): FlowOutcome | undefined {
-  if (state.draft.webLane && state.lastAskedId?.startsWith("web:") && state.phase === "collecting") {
-    const recorded = recordWebAnswer(state.draft, state.lastAskedId, userText, today);
-    if (!recorded.ok) return { kind: "task_question", id: state.lastAskedId, prompt: recorded.prompt };
+function scriptedIntake(
+  state: ConversationState,
+  userText: string,
+  today: Date,
+  attachments?: TurnAttachment[],
+): FlowOutcome | undefined {
+  if (state.draft.webLane && state.phase === "collecting" && (!state.lastAskedId || state.lastAskedId.startsWith("web:"))) {
+    for (const file of attachments ?? []) rememberAttachment(state.draft, file);
+    const prior = state.messages.filter((turn) => turn.role === "user").map((turn) => turn.content);
+    absorbWebAnswers(state.draft, [...prior, userText], today);
+    if (state.lastAskedId?.startsWith("web:") && userText.trim()) {
+      const recorded = recordWebAnswer(state.draft, state.lastAskedId, userText, today);
+      if (!recorded.ok) {
+        const next = nextWebQuestion(state.draft, today);
+        if (!next || next.id === state.lastAskedId) {
+          return { kind: "task_question", id: state.lastAskedId, prompt: recorded.prompt };
+        }
+      }
+    }
     return applyAnswers(state, {}, today);
   }
   if (state.phase === "creator_studio" || state.phase === "brief_approved" || state.phase === "awaiting_brief_approval") {

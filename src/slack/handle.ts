@@ -1,5 +1,5 @@
 import { assignIntakeFlow } from "../intake/flow-switch.js";
-import { isWebChangeRequest, webConfirmAllowed, webConfirmRefusal } from "../intake/web-requests.js";
+import { isWebChangeRequest, webApproverNote, webApproverSlackId, webConfirmAllowed, webConfirmRefusal } from "../intake/web-requests.js";
 import { approveHardBrief } from "../intake/simplified.js";
 import { FORM_URL } from "../intake/catalog.js";
 import { markEmailSlices } from "../intake/attachments.js";
@@ -26,6 +26,7 @@ export interface IncomingMessage {
   files?: string[];
   uploads?: DesignDeps["uploads"];
   edited?: boolean;
+  botUserId?: string;
 }
 
 export async function handleIncomingMessage(deps: {
@@ -128,6 +129,7 @@ async function handleFreshMessage(deps: {
     attachments,
     readAttachment: deps.readAttachment,
     slackToken: deps.slackToken,
+    botUserId: message.botUserId,
     rush: {
       store: deps.store,
       channel: message.channel,
@@ -150,6 +152,27 @@ async function handleFreshMessage(deps: {
         : confirmBlocks(reply.text, reply.confirm.version)
       : reply.blocks ?? messageBlocks(reply.text),
   });
+  if (
+    reply.confirm
+    && state.draft.webLane
+    && state.draft.webApproverNotifiedFor !== state.confirmVersion
+    && deps.slack.postDm
+  ) {
+    const threadUrl = slackThreadUrl(message.channel, threadAnchor || message.ts);
+    try {
+      await deps.slack.postDm({
+        userId: webApproverSlackId(),
+        text: webApproverNote(state.draft, threadUrl),
+      });
+      state.draft.webApproverNotifiedFor = state.confirmVersion;
+      await deps.store.saveConversation(state);
+    } catch (error) {
+      console.error(JSON.stringify({
+        msg: "web_approver_dm_failed",
+        error: error instanceof Error ? error.message : "unknown",
+      }));
+    }
+  }
 }
 
 export async function handleConfirmAction(deps: {

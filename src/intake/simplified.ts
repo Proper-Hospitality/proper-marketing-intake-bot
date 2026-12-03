@@ -16,6 +16,7 @@ import {
 } from "./hard-path.js";
 import type { BriefDraft, RequestType } from "./types.js";
 import {
+  absorbWebAnswers,
   isWebChangeRequest,
   nextWebQuestion,
   planWorkSteps,
@@ -159,6 +160,7 @@ function advanceWebChange(state: SimplifiedState, today: Date): SimplifiedResult
   draft.approver = "Elizabeth Van Bergen";
   delete draft.rushBlock;
   delete draft.workflowOwner;
+  absorbWebAnswers(draft, [draft.notes ?? "", draft.requestName ?? "", ...Object.values(draft.followUps ?? {})], today);
   const ask = nextWebQuestion(draft, today);
   if (ask) {
     state.phase = "collecting";

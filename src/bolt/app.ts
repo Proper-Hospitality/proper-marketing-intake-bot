@@ -103,7 +103,7 @@ function registerListeners(bolt: App): void {
         await dispatchUserMessage({
           event: { ...event, type: "app_mention" },
           store: getStore(),
-          onMessage: (message) => handleIncomingMessage(runtime(client), message),
+          onMessage: (message) => handleIncomingMessage(runtime(client), { ...message, botUserId: context.botUserId }),
           postError: (channel, threadTs, text) => postFailure(client, channel, threadTs, text),
         });
       },
@@ -120,7 +120,7 @@ function registerListeners(bolt: App): void {
         const result = await dispatchUserMessage({
           event,
           store: getStore(),
-          onMessage: (message) => handleIncomingMessage(runtime(client), message),
+          onMessage: (message) => handleIncomingMessage(runtime(client), { ...message, botUserId: context.botUserId }),
           postError: (channel, threadTs, text) => postFailure(client, channel, threadTs, text),
           onEmail: (email) => beginEmailIntake(runtime(client), email),
           botId: context.botId,

@@ -96,6 +96,8 @@ export interface BriefDraft {
   webPriority?: "High";
   /** Board section this request was filed into. */
   webSection?: "needs_info" | "new";
+  /** Set after Elizabeth is DM'd for this confirm version, so a later reply does not ping her again. */
+  webApproverNotifiedFor?: number;
   /** Brief fields the requester said they will send later. The task stays in Needs info. */
   webDeferred?: string[];
   /** Last triage text shown, so the confirm button is not rebuilt when nothing changed. */

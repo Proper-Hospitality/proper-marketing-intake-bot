@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { runIntakeTurn } from "../src/agent/run.js";
 import { applyAnswers } from "../src/intake/flow.js";
 import { buildWebTaskCreateBody, createWebRequestTask } from "../src/intake/asana.js";
 import {
@@ -8,17 +9,20 @@ import {
   WEB_REQUESTS_SECTION,
 } from "../src/intake/catalog.js";
 import {
+  conflictingPercents,
   handoffNote,
+  ignoreWebAside,
   isWebChangeRequest,
   planFiledWebReply,
   planWorkSteps,
   priorityFor,
   recordWebAnswer,
+  webApproverNote,
   webConfirmAllowed,
   webDescription,
   webTriageText,
 } from "../src/intake/web-requests.js";
-import { handleConfirmAction } from "../src/slack/handle.js";
+import { handleConfirmAction, handleIncomingMessage } from "../src/slack/handle.js";
 import { submitConfirmedBrief } from "../src/slack/submit.js";
 import { MemoryStore } from "../src/store/memory.js";
 import { emptyConversation, type ConversationState } from "../src/store/types.js";
@@ -47,6 +51,7 @@ function pageDraft(extra: Partial<BriefDraft> = {}): BriefDraft {
     followUps: {
       URL: "https://example.com/groups",
       "Exact copy": "Headline Stay. Subhead Winter rates. Body Groups start at $199.",
+      "What's changing": "The group rate changes to $199.",
       "Also notify": "none",
       "Promo or rate code": "none",
       "Banner or photo": "none",
@@ -371,5 +376,198 @@ describe("web and marketing change requests", () => {
     expect(state.phase).toBe("submitted");
     expect(calls.some((call) => call.startsWith("POST") && call.endsWith("/tasks"))).toBe(true);
     expect(webTriageText(state.draft, MONDAY)).toContain("I didn't set Priority");
+  });
+});
+
+const GATHERING_COPY = [
+  "*Gathering Season*",
+  "SAVOR THE SEASON IN MIAMI BEACH",
+  "This holiday season, enjoy up to 30% off stays through the end of next year.",
+  "*Includes:*",
+  "• Up to 40% off your stay",
+  "• Promo Code: Q5SALE",
+  "*Rules & Restrictions:* Applicable on stay of 2 nights or more. Cancel or modify your reservation by 4 PM (hotel time), at least 3 days before arrival.",
+].join("\n");
+
+describe("Elena's page-edit thread", () => {
+  it("keeps headline, promo code, and rules from an earlier reply and does not ask for them again", async () => {
+    const state = simplified("C:gathering");
+    state.phase = "collecting";
+    state.lastAskedId = "web:details";
+    state.draft = {
+      intakeFlow: "simplified",
+      webLane: true,
+      requestType: "Web",
+      taskType: "Page Edit",
+      properties: ["SMB"],
+      requestName: "Group promo pricing edit on website",
+      notes: "i want to edit the pricing of the group promo at smb website",
+    };
+    const first = await runIntakeTurn({
+      state,
+      userText: GATHERING_COPY,
+      slackUser: { id: "U0AV97G7UE8", name: "Elena Ruiz", email: "elena@example.com" },
+      llm: { async complete() { throw new Error("the model must not re-ask"); } },
+      today: MONDAY,
+    });
+    expect(first.text).toBe("What's the page link?");
+    expect(state.draft.followUps?.["Promo or rate code"]).toBe("Q5SALE");
+    expect(state.draft.followUps?.["Rules and restrictions"]).toMatch(/2 nights/);
+    expect(state.draft.followUps?.["Exact copy"]).toMatch(/Gathering Season/);
+    expect(state.draft.requestName).toBe("Gathering Season");
+    expect(conflictingPercents(state.draft.followUps?.["Exact copy"] ?? "")).toEqual(["30", "40"]);
+
+    const second = await runIntakeTurn({
+      state,
+      userText: "<https://shelborne.com/offers/gathering-season/|shelborne.com/offers/gathering-season>",
+      slackUser: { id: "U0AV97G7UE8", name: "Elena Ruiz" },
+      llm: { async complete() { throw new Error("the model must not re-ask"); } },
+      today: MONDAY,
+    });
+    expect(second.text).toBe("What is changing? For example, the current price and the new price or discount.");
+    expect(second.text).not.toMatch(/headline|promo code|Rules/i);
+    expect(state.draft.followUps?.URL).toContain("shelborne.com/offers/gathering-season");
+    expect(state.draft.requestName).toBe("Gathering Season");
+
+    const discount = await runIntakeTurn({
+      state,
+      userText: "The discount changes from the old rate to 30% off.",
+      slackUser: { id: "U0AV97G7UE8", name: "Elena Ruiz" },
+      llm: { async complete() { throw new Error("the model must not re-ask"); } },
+      today: MONDAY,
+    });
+    expect(discount.text).toMatch(/30% and 40%/);
+  });
+
+  it("counts an image upload with no text as the banner", async () => {
+    const state = simplified("C:image");
+    state.phase = "collecting";
+    state.lastAskedId = "web:banner-or-photo";
+    state.draft = pageDraft({
+      followUps: {
+        ...pageDraft().followUps,
+        "What's changing": "The discount changes to 30% off.",
+        "Discount to use": "30%",
+      },
+    });
+    delete state.draft.followUps?.["Banner or photo"];
+    const reply = await runIntakeTurn({
+      state,
+      userText: "",
+      attachments: [{
+        slackFileId: "F0CP4NS58BV",
+        name: "shelborne-winter-savings-1536x1025.jpeg",
+        mimetype: "image/jpeg",
+      }],
+      slackUser: { id: "U1", name: "Elena Ruiz" },
+      llm: { async complete() { throw new Error("the model must not re-ask"); } },
+      today: MONDAY,
+    });
+    expect(reply.text).not.toMatch(/I still need an answer/);
+    expect(state.draft.followUps?.["Banner or photo"]).toContain("shelborne-winter-savings");
+  });
+
+  it("ignores a note that tags other people after the summary is posted", async () => {
+    const state = simplified("C:aside");
+    state.phase = "awaiting_confirm";
+    state.draft = pageDraft({ webLane: true, webTriage: "shown" });
+    const reply = await runIntakeTurn({
+      state,
+      userText: "<@U0CBTQ82WHW> <@U0ANYBQHGCR> <@U0CDJTV5T9C> Hey! Please find our new website workflow here.",
+      slackUser: { id: "U0AV97G7UE8", name: "Elena Ruiz" },
+      botUserId: "UBOT",
+      llm: { async complete() { throw new Error("the bot must stay quiet"); } },
+      today: MONDAY,
+    });
+    expect(reply.silent).toBe(true);
+    expect(reply.text).toBe("");
+    expect(ignoreWebAside({
+      text: "<@UBOT> can you change the title?",
+      webLane: true,
+      phase: "awaiting_confirm",
+      botUserId: "UBOT",
+      pendingQuestion: false,
+    })).toBe(false);
+  });
+
+  it("shows the brief in the summary and writes Elizabeth a thread link", () => {
+    const draft = pageDraft({
+      requestName: "Gathering Season",
+      requestedCompletionDate: "2026-12-11",
+      followUps: {
+        URL: "https://shelborne.com/offers/gathering-season/",
+        "What's changing": "The discount changes to 30% off.",
+        "Exact copy": "Gathering Season. Up to 30% off.",
+        "Promo or rate code": "Q5SALE",
+        "Rules and restrictions": "Stay of 2 nights or more.",
+        "Go-live hold": "none",
+        "Banner or photo": "shelborne-winter-savings-1536x1025.jpeg",
+        "Also notify": "none",
+        "Where it appears": "Offers",
+        "Public or private": "public",
+        "Discount to use": "30%",
+      },
+      attachments: [{ name: "shelborne-winter-savings-1536x1025.jpeg", ref: "shelborne-winter-savings-1536x1025.jpeg" }],
+    });
+    const summary = webTriageText(draft, MONDAY);
+    expect(summary).toContain("Gathering Season");
+    expect(summary).toContain("shelborne.com/offers/gathering-season");
+    expect(summary).toContain("30% off");
+    expect(summary).toContain("Q5SALE");
+    expect(summary).toContain("shelborne-winter-savings");
+    expect(summary).toContain("2 nights");
+    expect(summary).toContain("Needed by: 2026-12-11");
+    expect(summary).toContain("Go-live hold: none");
+    expect(summary).toContain("<@U0CBTQ82WHW>");
+    const note = webApproverNote(draft, "https://slack.com/archives/C0CLGRR3Z28/p1796332007491579");
+    expect(note).toContain("https://slack.com/archives/C0CLGRR3Z28/p1796332007491579");
+    expect(note).toContain("aren't in the channel");
+  });
+
+  it("DMs Elizabeth when the summary is waiting for her", async () => {
+    const store = new MemoryStore();
+    const state = simplified("C0CLGRR3Z28:1796332007.491579");
+    state.channel = "C0CLGRR3Z28";
+    state.intakeFlow = "simplified";
+    state.phase = "collecting";
+    state.lastAskedId = "web:public-or-private";
+    state.draft = pageDraft({
+      requestName: "Gathering Season",
+      requestedCompletionDate: "2026-12-11",
+      followUps: {
+        ...pageDraft().followUps,
+        URL: "https://shelborne.com/offers/gathering-season/",
+        "What's changing": "The discount changes to 30% off.",
+        "Exact copy": "Gathering Season. Up to 30% off.",
+        "Promo or rate code": "Q5SALE",
+        "Discount to use": "30%",
+        "Banner or photo": "shelborne-winter-savings.jpeg",
+      },
+    });
+    delete state.draft.followUps?.["Public or private"];
+    await store.saveConversation(state);
+    const dms: string[] = [];
+    await handleIncomingMessage({
+      store,
+      slack: {
+        async postMessage() { return {}; },
+        async updateMessage() {},
+        async userProfile() { return { name: "Elena Ruiz", email: "elena@example.com" }; },
+        async threadReplies() { return []; },
+        async postDm(args) { dms.push(`${args.userId}\n${args.text}`); },
+      },
+      llm: { async complete() { throw new Error("the model must not re-ask"); } },
+    }, {
+      channel: "C0CLGRR3Z28",
+      userId: "U0AV97G7UE8",
+      text: "public",
+      ts: "1796332197.882289",
+      threadTs: "1796332007.491579",
+      isDm: false,
+      botUserId: "UBOT",
+    });
+    expect(dms).toHaveLength(1);
+    expect(dms[0]).toContain("U0CBTQ82WHW");
+    expect(dms[0]).toContain("slack.com/archives/C0CLGRR3Z28/");
   });
 });
