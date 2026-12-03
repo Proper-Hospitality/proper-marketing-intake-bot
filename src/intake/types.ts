@@ -88,7 +88,7 @@ export interface BriefDraft {
   /** Set only for a simplified thread. Classic drafts leave this unset. */
   intakeFlow?: "classic" | "simplified";
   /**
-   * Simplified Web request, filed on the Web Requests board.
+   * Simplified Web request. Filed on New Intake Board unless a separate Web Requests project is configured.
    * Marketing, Creative, CRM, and Social leave this unset.
    */
   webLane?: boolean;

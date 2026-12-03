@@ -1,5 +1,5 @@
 import { assignIntakeFlow } from "../intake/flow-switch.js";
-import { isWebChangeRequest, webConfirmAllowed, webConfirmRefusal } from "../intake/web-requests.js";
+import { isWebChangeRequest, webConfirmAllowed, webConfirmRefusal, webLaneBoard } from "../intake/web-requests.js";
 import { approveHardBrief } from "../intake/simplified.js";
 import { FORM_URL } from "../intake/catalog.js";
 import { markEmailSlices } from "../intake/attachments.js";
@@ -250,7 +250,7 @@ export async function handleConfirmAction(deps: {
       return;
     }
     const filing = isWebChangeRequest(state.draft)
-      ? "Filing this on Web Requests. I won't assign an owner."
+      ? `Filing this on ${webLaneBoard().boardName}. I won't assign an owner.`
       : "Filing this on the New Intake Board.";
     await deps.slack.updateMessage({
       channel: action.channel,

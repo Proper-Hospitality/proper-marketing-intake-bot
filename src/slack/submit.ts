@@ -1,12 +1,12 @@
 import { addDependencies, addTaskComment, addTaskFollowers, createIntakeTask, createWebRequestTask, userFacingAsanaError } from "../intake/asana.js";
-import { WEB_REQUESTS_PROJECT_GID } from "../intake/catalog.js";
 import {
+  intakeRequesterFields,
   isWebChangeRequest,
   nextWebQuestion,
   priorityGidFor,
-  sectionGidFor,
   webDescription,
   webFiledText,
+  webLaneBoard,
 } from "../intake/web-requests.js";
 import { companionDraft, dependencyPlan } from "../intake/dependencies.js";
 import { searchWorkspaceUsers } from "../tasks/complete.js";
@@ -229,6 +229,7 @@ async function submitWebChange(input: {
   const draft = state.draft;
   const section = draft.webSection === "needs_info" ? "needs_info" : "new";
   draft.webSection = section;
+  const board = webLaneBoard();
   try {
     const loaded = await loadSlackAttachments({
       draft,
@@ -239,9 +240,10 @@ async function submitWebChange(input: {
     const result = await createWebRequestTask({
       name: taskName(draft),
       notes: webDescription(draft, input.slackThread),
-      projectGid: WEB_REQUESTS_PROJECT_GID,
-      sectionGid: sectionGidFor(section),
+      projectGid: board.projectGid,
+      sectionGid: board.sectionGid(section),
       dueOn: draft.requestedCompletionDate,
+      customFields: board.separateBoard ? undefined : intakeRequesterFields(draft),
       requestType: draft.requestType as NonNullable<typeof draft.requestType>,
       taskType: draft.taskType as string,
       properties: draft.properties ?? [],
@@ -293,11 +295,11 @@ async function submitWebChange(input: {
     console.error(JSON.stringify({ msg: "web_request_submit_failed", error: userFacingAsanaError(error) }));
     state.phase = state.taskGid ? "submitting" : "awaiting_confirm";
     await input.store.saveConversation(state);
-    const created = state.taskUrl || (state.taskGid ? `https://app.asana.com/0/${WEB_REQUESTS_PROJECT_GID}/${state.taskGid}` : "");
+    const created = state.taskUrl || (state.taskGid ? `https://app.asana.com/0/${board.projectGid}/${state.taskGid}` : "");
     return {
       text: created
-        ? `I created the Web Requests task but couldn't finish the fields. I didn't assign an owner.\n${created}\n${userFacingAsanaError(error)}`
-        : `I couldn't file this on Web Requests. No task was created.\n${userFacingAsanaError(error)}`,
+        ? `I created the task on ${board.boardName} but couldn't finish the fields. I didn't assign an owner.\n${created}\n${userFacingAsanaError(error)}`
+        : `I couldn't file this on ${board.boardName}. No task was created.\n${userFacingAsanaError(error)}`,
     };
   }
 }

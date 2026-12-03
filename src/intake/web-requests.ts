@@ -1,5 +1,10 @@
 import {
+  COMPLETION_DATE_GID,
   PRIORITY_OPTION,
+  PROJECT_GID,
+  REQUESTER_EMAIL_GID,
+  REQUESTER_NAME_GID,
+  SECTION_GID,
   WEB_REQUESTS_SECTION,
   canonicalizeProperty,
   daysUntil,
@@ -53,6 +58,63 @@ const NAMED_LEAD_DAYS: Record<string, number> = {
 export function webApproverSlackId(env: NodeJS.ProcessEnv = process.env): string {
   const set = env.WEB_REQUESTS_APPROVER_SLACK_ID?.trim();
   return set || WEB_REQUESTS_APPROVER.slackId;
+}
+
+export interface WebLaneBoard {
+  projectGid: string;
+  boardName: string;
+  /** True when WEB_REQUESTS_PROJECT_GID points at the separate board. */
+  separateBoard: boolean;
+  sectionGid(section: "needs_info" | "new"): string;
+  /** Where to move a finished brief. Absent when both statuses share one section. */
+  moveToNewGid(): string | undefined;
+  /**
+   * In Progress, Review, and Done. The bot does not move tasks into these.
+   * Empty on New Intake Board, where those columns are not used.
+   */
+  heldSections: { inProgress?: string; review?: string; done?: string };
+}
+
+/**
+ * Web tasks go to New Intake Board until the Web Requests project exists.
+ * Set WEB_REQUESTS_PROJECT_GID to use that board and its sections.
+ */
+export function webLaneBoard(env: NodeJS.ProcessEnv = process.env): WebLaneBoard {
+  const override = env.WEB_REQUESTS_PROJECT_GID?.trim();
+  const separate = Boolean(override) && override !== PROJECT_GID;
+  if (!separate) {
+    return {
+      projectGid: PROJECT_GID,
+      boardName: "New Intake Board",
+      separateBoard: false,
+      sectionGid: () => SECTION_GID,
+      moveToNewGid: () => undefined,
+      heldSections: {},
+    };
+  }
+  const fresh = env.WEB_REQUESTS_SECTION_NEW?.trim() || WEB_REQUESTS_SECTION.new;
+  const needsInfo = env.WEB_REQUESTS_SECTION_NEEDS_INFO?.trim() || WEB_REQUESTS_SECTION.needsInfo;
+  return {
+    projectGid: override as string,
+    boardName: "Web Requests",
+    separateBoard: true,
+    sectionGid: (section) => (section === "needs_info" ? needsInfo : fresh),
+    moveToNewGid: () => fresh,
+    heldSections: {
+      inProgress: env.WEB_REQUESTS_SECTION_IN_PROGRESS?.trim() || WEB_REQUESTS_SECTION.inProgress,
+      review: env.WEB_REQUESTS_SECTION_REVIEW?.trim() || WEB_REQUESTS_SECTION.review,
+      done: env.WEB_REQUESTS_SECTION_DONE?.trim() || WEB_REQUESTS_SECTION.done,
+    },
+  };
+}
+
+/** Requester fields the intake board already stores. Omitted on the separate Web Requests board. */
+export function intakeRequesterFields(draft: BriefDraft): Record<string, string | { date: string }> {
+  const fields: Record<string, string | { date: string }> = {};
+  if (draft.requesterName?.trim()) fields[REQUESTER_NAME_GID] = draft.requesterName.trim();
+  if (draft.requesterEmail?.trim()) fields[REQUESTER_EMAIL_GID] = draft.requesterEmail.trim();
+  if (draft.requestedCompletionDate) fields[COMPLETION_DATE_GID] = { date: draft.requestedCompletionDate };
+  return fields;
 }
 
 export function webConfirmAllowed(userId: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
@@ -234,7 +296,9 @@ export function webTriageText(draft: BriefDraft, today = new Date()): string {
   }
   lines.push(`Steps: ${steps.join(", ")}.`);
   if ((draft.webDeferred ?? []).length > 0) {
-    lines.push("Some details are still coming, so this goes in Needs info until they're in.");
+    lines.push(webLaneBoard().separateBoard
+      ? "Some details are still coming, so this goes in Needs info until they're in."
+      : "Some details are still coming. I'll note them on the task.");
   }
   lines.push(`<@${webApproverSlackId()}> please confirm this triage. I won't file it or approve it until you do.`);
   return lines.join("\n");
@@ -269,11 +333,18 @@ export function webDescription(draft: BriefDraft, slackThread?: string): string 
 }
 
 export function webFiledText(draft: BriefDraft, url: string): string {
-  const where = draft.webSection === "needs_info" ? "Needs info" : "New";
+  const board = webLaneBoard();
   const priority = draft.webPriority === "High" ? " Priority is High." : "";
   const steps = (draft.workSteps ?? []).join(", ");
+  const where = draft.webSection === "needs_info" ? "Needs info" : "New";
+  const place = board.separateBoard
+    ? `on Web Requests, in ${where}.`
+    : "on the New Intake Board.";
+  const waiting = !board.separateBoard && draft.webSection === "needs_info"
+    ? " Some details are still missing, and I noted them on the task."
+    : "";
   return [
-    `Filed *${taskName(draft)}* on Web Requests, in ${where}.${priority}`,
+    `Filed *${taskName(draft)}* ${place}${priority}${waiting}`,
     url,
     steps ? `Steps: ${steps}.` : "",
     `${WEB_REQUESTS_APPROVER.name} approves it. No owner is assigned. I didn't mark it done.`,
@@ -318,10 +389,11 @@ export function planFiledWebReply(
     if (!recorded.ok) return { reply: recorded.prompt, nextAskId: pendingId, nextAskPrompt: recorded.prompt };
     return refreshAfterAnswer(draft, today, taskUrl);
   }
+  const boardName = webLaneBoard().boardName;
   return {
     reply: taskUrl
-      ? `This is already on Web Requests.\n${taskUrl}`
-      : "This is already on Web Requests.",
+      ? `This is already on ${boardName}.\n${taskUrl}`
+      : `This is already on ${boardName}.`,
   };
 }
 
@@ -339,8 +411,8 @@ export function handoffNote(draft: BriefDraft, step: string): string {
   return `${line1}\n${line2}`;
 }
 
-export function sectionGidFor(section: "needs_info" | "new"): string {
-  return section === "needs_info" ? WEB_REQUESTS_SECTION.needsInfo : WEB_REQUESTS_SECTION.new;
+export function sectionGidFor(section: "needs_info" | "new", env: NodeJS.ProcessEnv = process.env): string {
+  return webLaneBoard(env).sectionGid(section);
 }
 
 export function priorityGidFor(draft: BriefDraft): string | undefined {
@@ -373,17 +445,20 @@ function refreshAfterAnswer(draft: BriefDraft, today: Date, taskUrl?: string): F
     draft.workSteps = planWorkSteps(draft);
     const priority = priorityFor(draft, today);
     if (priority === "High") draft.webPriority = "High";
+    const moveTo = webLaneBoard().moveToNewGid();
     return {
-      reply: `The brief is complete, so I moved it to New.${taskUrl ? `\n${taskUrl}` : ""}`,
+      reply: moveTo
+        ? `The brief is complete, so I moved it to New.${taskUrl ? `\n${taskUrl}` : ""}`
+        : `The brief is complete. I updated the task.${taskUrl ? `\n${taskUrl}` : ""}`,
       notes: webDescription(draft),
-      moveToSectionGid: WEB_REQUESTS_SECTION.new,
+      ...(moveTo ? { moveToSectionGid: moveTo } : {}),
     };
   }
   if (next) {
     return { reply: next.prompt, notes, nextAskId: next.id, nextAskPrompt: next.prompt };
   }
   return {
-    reply: taskUrl ? `Updated the Web Requests task.\n${taskUrl}` : "Updated the Web Requests task.",
+    reply: taskUrl ? `Updated the task on ${webLaneBoard().boardName}.\n${taskUrl}` : `Updated the task on ${webLaneBoard().boardName}.`,
     notes,
   };
 }

@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import { applyAnswers } from "../src/intake/flow.js";
 import { buildWebTaskCreateBody, createWebRequestTask } from "../src/intake/asana.js";
 import {
+  COMPLETION_DATE_GID,
   PRIORITY_FIELD_GID,
   PRIORITY_OPTION,
+  PROJECT_GID,
+  REQUESTER_NAME_GID,
+  SECTION_GID,
   WEB_REQUESTS_PROJECT_GID,
   WEB_REQUESTS_SECTION,
 } from "../src/intake/catalog.js";
@@ -16,6 +20,7 @@ import {
   recordWebAnswer,
   webConfirmAllowed,
   webDescription,
+  webLaneBoard,
   webTriageText,
 } from "../src/intake/web-requests.js";
 import { handleConfirmAction } from "../src/slack/handle.js";
@@ -227,7 +232,26 @@ describe("web requests", () => {
     expect(closed.comment).toBeUndefined();
   });
 
-  it("builds an unassigned Web Requests task and only lets Elizabeth confirm it", async () => {
+  it("files on New Intake Board until the Web Requests project is configured", () => {
+    const intake = webLaneBoard({});
+    expect(intake.projectGid).toBe(PROJECT_GID);
+    expect(intake.separateBoard).toBe(false);
+    expect(intake.sectionGid("new")).toBe(SECTION_GID);
+    expect(intake.sectionGid("needs_info")).toBe(SECTION_GID);
+    expect(intake.moveToNewGid()).toBeUndefined();
+    expect(intake.heldSections).toEqual({});
+
+    const separate = webLaneBoard({ WEB_REQUESTS_PROJECT_GID: WEB_REQUESTS_PROJECT_GID });
+    expect(separate.projectGid).toBe(WEB_REQUESTS_PROJECT_GID);
+    expect(separate.sectionGid("needs_info")).toBe(WEB_REQUESTS_SECTION.needsInfo);
+    expect(separate.sectionGid("new")).toBe(WEB_REQUESTS_SECTION.new);
+    expect(separate.moveToNewGid()).toBe(WEB_REQUESTS_SECTION.new);
+    expect(separate.heldSections.done).toBe(WEB_REQUESTS_SECTION.done);
+    expect(separate.heldSections.inProgress).toBe(WEB_REQUESTS_SECTION.inProgress);
+    expect(separate.heldSections.review).toBe(WEB_REQUESTS_SECTION.review);
+  });
+
+  it("builds an unassigned task and only lets Elizabeth confirm it", async () => {
     const body = buildWebTaskCreateBody({
       name: "SMP, Group rate",
       notes: "Brief",
@@ -311,7 +335,7 @@ describe("web requests", () => {
     expect(posts.join("\n")).toContain("<@U0CBTQ82WHW>");
   });
 
-  it("files a confirmed brief on Web Requests with the needed-by date and no owner", async () => {
+  it("files a confirmed brief on New Intake Board with the needed-by date and no owner", async () => {
     const store = new MemoryStore();
     const state = simplified("Cfile:1");
     state.phase = "awaiting_confirm";
@@ -322,9 +346,12 @@ describe("web requests", () => {
       webTriage: "shown",
       workSteps: ["Web build", "Approval", "Publish"],
     });
-    const calls: string[] = [];
+    const calls: Array<{ method: string; url: string; body?: { data?: Record<string, unknown> } }> = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
-      calls.push(`${init?.method ?? "GET"} ${url}`);
+      const parsed = init?.body && typeof init.body === "string"
+        ? JSON.parse(init.body) as { data?: Record<string, unknown> }
+        : undefined;
+      calls.push({ method: init?.method ?? "GET", url, body: parsed });
       if ((init?.method ?? "GET") === "GET" && String(url).includes("/tasks/")) {
         return new Response(JSON.stringify({
           data: { gid: "555", permalink_url: "https://app.asana.com/0/1/555" },
@@ -341,11 +368,20 @@ describe("web requests", () => {
       token: "token",
       fetchImpl,
     });
-    expect(filed.text).toContain("Web Requests");
+    expect(filed.text).toContain("New Intake Board");
+    expect(filed.text).not.toContain("Web Requests");
     expect(filed.text).toContain("https://app.asana.com/0/1/555");
     expect(filed.text).toMatch(/No owner is assigned/);
     expect(state.phase).toBe("submitted");
-    expect(calls.some((call) => call.startsWith("POST") && call.endsWith("/tasks"))).toBe(true);
+    const create = calls.find((call) => call.method === "POST" && call.url.endsWith("/tasks"));
+    expect(create?.body?.data?.projects).toEqual([PROJECT_GID]);
+    expect(create?.body?.data?.memberships).toEqual([{ project: PROJECT_GID, section: SECTION_GID }]);
+    expect(create?.body?.data?.due_on).toBe("2026-12-15");
+    const createdFields = create?.body?.data?.custom_fields as Record<string, unknown>;
+    expect(createdFields[REQUESTER_NAME_GID]).toBe("Elena Ruiz");
+    expect(createdFields[COMPLETION_DATE_GID]).toEqual({ date: "2026-12-15" });
+    expect(createdFields).not.toHaveProperty("1217171671548482");
+    expect(JSON.stringify(create?.body)).not.toMatch(/1220687406141031|assignee/);
     expect(webTriageText(state.draft, MONDAY)).toContain("I didn't set Priority");
   });
 });

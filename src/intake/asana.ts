@@ -435,25 +435,37 @@ export interface WebTaskCreateBody {
     notes: string;
     projects: string[];
     memberships: Array<{ project: string; section: string }>;
-    custom_fields: Record<string, string | string[]>;
+    custom_fields: Record<string, string | string[] | { date: string }>;
     due_on?: string;
   };
 }
 
-/** Web Requests task. No assignee. Intake fields are set after create, same order as the intake board. */
+/** Web-lane task. No assignee. Request Type, Task Type, and Property are set after create. */
 export function buildWebTaskCreateBody(input: {
   name: string;
   notes: string;
   projectGid: string;
   sectionGid: string;
   dueOn?: string;
+  customFields?: Record<string, string | { date: string }>;
 }): WebTaskCreateBody {
+  const customFields = { ...(input.customFields ?? {}) };
+  const forbidden = new Set<string>([
+    REQUEST_TYPE_FIELD_GID,
+    PROPERTY_FIELD_GID,
+    ...Object.values(TASK_TYPE_FIELDS).map((field) => field.gid),
+  ]);
+  for (const gid of Object.keys(customFields)) {
+    if (forbidden.has(gid)) {
+      throw new Error(`Create payload included intake field ${gid}. Set that in a later update.`);
+    }
+  }
   const data: WebTaskCreateBody["data"] = {
     name: input.name,
     notes: input.notes,
     projects: [input.projectGid],
     memberships: [{ project: input.projectGid, section: input.sectionGid }],
-    custom_fields: {},
+    custom_fields: customFields,
   };
   if (input.dueOn) data.due_on = input.dueOn;
   return { data };
@@ -465,6 +477,7 @@ export async function createWebRequestTask(input: {
   projectGid: string;
   sectionGid: string;
   dueOn?: string;
+  customFields?: Record<string, string | { date: string }>;
   requestType: RequestType;
   taskType: string;
   properties: string[];
@@ -489,7 +502,14 @@ export async function createWebRequestTask(input: {
       input.token,
       "POST",
       "/tasks",
-      buildWebTaskCreateBody(input),
+      buildWebTaskCreateBody({
+        name: input.name,
+        notes: input.notes,
+        projectGid: input.projectGid,
+        sectionGid: input.sectionGid,
+        dueOn: input.dueOn,
+        customFields: input.customFields,
+      }),
     );
     taskGid = created.data.gid;
     await input.onProgress?.({ taskGid, fieldsApplied: 0 });

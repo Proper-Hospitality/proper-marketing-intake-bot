@@ -7,8 +7,9 @@ export const SECTION_GID = "1217518666052136";
 export const WORKSPACE_GID = "361605662576941";
 
 /**
- * Web Requests board. Simplified Web requests are created here. Marketing stays on the existing path.
- * Statuses are sections. The bot never moves a task to Done.
+ * Separate Web Requests board from the spec. It is not in the workspace yet.
+ * Simplified Web requests use New Intake Board until WEB_REQUESTS_PROJECT_GID is set.
+ * The bot never moves a task to Done.
  */
 export const WEB_REQUESTS_PROJECT_GID = "1220687406141031";
 export const WEB_REQUESTS_SECTION = {
