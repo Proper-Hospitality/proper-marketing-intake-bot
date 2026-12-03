@@ -96,10 +96,14 @@ export interface BriefDraft {
   webPriority?: "High";
   /** Board section this request was filed into. */
   webSection?: "needs_info" | "new";
+  /** Set after Elizabeth is DM'd for this confirm version, so a later reply does not ping her again. */
+  webApproverNotifiedFor?: number;
   /** Brief fields the requester said they will send later. The task stays in Needs info. */
   webDeferred?: string[];
   /** Last triage text shown, so the confirm button is not rebuilt when nothing changed. */
   webTriage?: string;
+  /** One-line note of follow-ups already answered by the copy. Shown once, then cleared. */
+  webCoveredNote?: string;
   /** Planned work steps, creative first. */
   workSteps?: string[];
   /** Steps a person said were finished. The bot does not mark them Done in Asana. */

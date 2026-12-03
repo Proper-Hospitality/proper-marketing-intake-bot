@@ -83,6 +83,71 @@ export function isWebChangeRequest(draft: BriefDraft): boolean {
   return draft.requestType === "Marketing" && WEB_LANE_MARKETING.has(draft.taskType ?? "");
 }
 
+const MENTION = /<@([A-Z0-9]+)(?:\|[^>]+)?>/g;
+
+export function mentionIds(text: string): string[] {
+  return [...text.matchAll(MENTION)].map((match) => match[1]);
+}
+
+/**
+ * After the summary is up, stay quiet unless they mention the bot or answer the open question.
+ * A message that tags other people is for them, not a new brief answer.
+ */
+export function ignoreWebAside(input: {
+  text: string;
+  webLane?: boolean;
+  phase: string;
+  botUserId?: string;
+  pendingQuestion: boolean;
+}): boolean {
+  if (!input.webLane || input.phase !== "awaiting_confirm") return false;
+  const ids = mentionIds(input.text);
+  const mentionsBot = Boolean(input.botUserId && ids.includes(input.botUserId));
+  if (mentionsBot) return false;
+  if (ids.some((id) => id !== input.botUserId)) return true;
+  if (input.pendingQuestion) return false;
+  return true;
+}
+
+export function conflictingPercents(text: string): string[] {
+  const found = [...text.matchAll(/\b(\d{1,3})\s*%/g)].map((match) => match[1]);
+  return [...new Set(found)];
+}
+
+export function absorbWebAnswers(draft: BriefDraft, texts: string[], today = new Date()): string[] {
+  const covered: string[] = [];
+  for (const text of texts) covered.push(...absorbOneWebAnswer(draft, text, today));
+  rememberImageAnswer(draft);
+  const before = draft.requestName;
+  const title = offerTitle(draft);
+  if (title && genericRequestName(before) && before !== title) {
+    draft.requestName = title;
+    covered.push(title);
+  }
+  if (covered.length >= 2 && texts.some((text) => looksLikePageCopy(text))) {
+    draft.webCoveredNote = coveredCopyLine(covered);
+  }
+  return covered;
+}
+
+/** One line naming follow-ups the copy already answered. */
+export function coveredCopyLine(phrases: string[]): string | undefined {
+  const unique = [...new Set(phrases.map((phrase) => phrase.trim()).filter(Boolean))];
+  const shown = unique.slice(0, 4);
+  if (shown.length < 2) return undefined;
+  if (shown.length === 2) return `I already have ${shown[0]} and ${shown[1]} from that copy.`;
+  const head = shown.slice(0, -1).join(", ");
+  return `I already have ${head}, and ${shown[shown.length - 1]} from that copy.`;
+}
+
+export function webApproverNote(draft: BriefDraft, threadUrl: string): string {
+  return [
+    `Please confirm ${taskName(draft)}.`,
+    `The summary is in the thread: ${threadUrl}`,
+    "I also tagged you there. This note is in case you aren't in the channel.",
+  ].join("\n");
+}
+
 export interface WebAsk {
   id: string;
   prompt: string;
@@ -108,6 +173,19 @@ export function nextWebQuestion(draft: BriefDraft, today = new Date()): WebAsk |
     if (!copy) {
       return { id: "web:copy", prompt: "What's the exact headline, subhead, and body? N/A isn't enough if the page text is changing." };
     }
+  }
+  if (needsChangeQuestion(draft) && !fieldFilled(draft, "What's changing")) {
+    return {
+      id: "web:change",
+      prompt: "What is changing? For example, the current price and the new price or discount.",
+    };
+  }
+  const clash = conflictingPercents(`${draft.followUps?.["Exact copy"] ?? ""}\n${draft.notes ?? ""}`);
+  if (clash.length > 1 && !fieldFilled(draft, "Discount to use")) {
+    return {
+      id: "web:discount",
+      prompt: `The copy says ${clash.map((n) => `${n}%`).join(" and ")}. Which number should we use?`,
+    };
   }
   if (draft.taskType === "Menu Upload" && !menuPdfReady(draft)) {
     const saw = isFigmaLink(blob(draft));
@@ -233,6 +311,23 @@ export function webTriageText(draft: BriefDraft, today = new Date()): string {
     taskName(draft),
     `${draft.requestType} → ${draft.taskType}.`,
   ];
+  const page = draft.followUps?.URL;
+  if (page) lines.push(`Page: ${page}`);
+  const changing = draft.followUps?.["What's changing"];
+  if (changing) lines.push(`Changing: ${clip(changing, 240)}`);
+  const copy = draft.followUps?.["Exact copy"];
+  if (copy) lines.push(`Copy: ${clip(copy, 700)}`);
+  const promo = draft.followUps?.["Promo or rate code"];
+  if (promo) lines.push(`Promo code: ${promo}`);
+  const files = fileNames(draft);
+  if (files.length > 0) lines.push(`Files: ${files.join(", ")}`);
+  const rules = draft.followUps?.["Rules and restrictions"];
+  if (rules) lines.push(`Rules: ${clip(rules, 400)}`);
+  if (draft.requestedCompletionDate) lines.push(`Needed by: ${draft.requestedCompletionDate}`);
+  const hold = draft.followUps?.["Go-live hold"];
+  if (hold) lines.push(`Go-live hold: ${hold}`);
+  const chosen = draft.followUps?.["Discount to use"];
+  if (chosen) lines.push(`Use this number: ${chosen}`);
   if (priority === "High" && draft.requestedCompletionDate) {
     const past = daysUntil(draft.requestedCompletionDate, today) < 0;
     lines.push(past
@@ -523,6 +618,18 @@ function storePart(
   if (id === "copyDesign") return storeCopyDesign(draft, text);
   if (id === "design") return storeDesign(draft, text);
   if (id === "notify") return storeNotify(draft, text);
+  if (id === "change") {
+    if (text.trim().length < 2) {
+      return { ok: false, prompt: "What is changing? For example, the current price and the new price or discount." };
+    }
+    setField(draft, "What's changing", text.trim());
+    return undefined;
+  }
+  if (id === "discount") {
+    if (text.trim().length < 1) return { ok: false, prompt: "Which number should we use?" };
+    setField(draft, "Discount to use", text.trim());
+    return undefined;
+  }
   if (id === "klaviyo" || id === "ad" || id === "replaces") return storeYesNo(draft, yesNoLabel(id), text);
   const label = fieldLabel(id);
   if (label) return storeBriefField(draft, label, text);
@@ -841,4 +948,140 @@ function blob(draft: BriefDraft): string {
   return [draft.requestName, draft.notes, draft.taskType, draft.followUps?.Details, draft.followUps?.["Exact copy"]]
     .filter(Boolean)
     .join(" ");
+}
+
+function needsChangeQuestion(draft: BriefDraft): boolean {
+  if (draft.taskType === "New Page") return false;
+  if (draft.taskType === "Page Edit") return true;
+  return draft.requestType === "Web" && /\b(edit|update|change|swap)\b/i.test(blob(draft));
+}
+
+function clip(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1)}…`;
+}
+
+function fileNames(draft: BriefDraft): string[] {
+  return (draft.attachments ?? [])
+    .map((file) => file.name || file.fileName || file.ref)
+    .filter((name): name is string => typeof name === "string" && !/^https?:\/\//i.test(name));
+}
+
+function absorbOneWebAnswer(draft: BriefDraft, text: string, today: Date): string[] {
+  const covered: string[] = [];
+  const urls = captureUrls(text).filter((url) => !isFigmaLink(url));
+  if (urls[0] && !fieldFilled(draft, "URL")) {
+    setField(draft, "URL", urls[0]);
+    if (!draft.whereItGoesLive) draft.whereItGoesLive = urls[0];
+    covered.push("the page");
+  }
+  if (urls[0] && !fieldFilled(draft, "Where it appears") && /\/offers\//i.test(urls[0])) {
+    setField(draft, "Where it appears", "Offers");
+  }
+  const promo = text.match(/\bpromo(?:tion)?\s*code\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,20})/i);
+  if (promo && !fieldFilled(draft, "Promo or rate code")) {
+    const code = promo[1].toUpperCase();
+    setField(draft, "Promo or rate code", code);
+    covered.push(`promo code ${code}`);
+  }
+  const rules = text.match(/\brules?\s*(?:&|and)?\s*restrictions?\s*:\s*([\s\S]+)/i);
+  if (rules && !fieldFilled(draft, "Rules and restrictions")) {
+    setField(draft, "Rules and restrictions", rules[1].replace(/\s+/g, " ").trim());
+    covered.push("the rules");
+  }
+  if (!copyFilled(draft) && looksLikePageCopy(text)) {
+    setField(draft, "Exact copy", text.trim());
+    if (draft.copyReady === undefined) draft.copyReady = true;
+  }
+  const percents = conflictingPercents(text);
+  if (percents.length === 1 && !fieldFilled(draft, "What's changing")) {
+    setField(draft, "What's changing", `${percents[0]}% off`);
+    covered.push(`${percents[0]}% off`);
+  }
+  const money = text.match(/\$\s?\d+(?:,\d{3})*(?:\.\d{2})?/);
+  if (money && percents.length === 0 && !fieldFilled(draft, "What's changing")) {
+    setField(draft, "What's changing", money[0].replace(/\s+/g, ""));
+    covered.push(money[0].replace(/\s+/g, ""));
+  }
+  const change = extractChange(text);
+  if (change && !fieldFilled(draft, "What's changing")) setField(draft, "What's changing", change);
+  const priceAside = priceBesideUrl(text, urls[0]);
+  if (priceAside && !fieldFilled(draft, "What's changing")) setField(draft, "What's changing", priceAside);
+  const needed = text.match(/\b(?:needed by|need this by|due(?: date)?(?: is| on|:)?)\s+([A-Za-z0-9, ]{3,40})/i);
+  if (needed && !draft.requestedCompletionDate) {
+    const resolved = extractDueDate(needed[1], today, { expectingDate: true });
+    if (resolved) {
+      draft.requestedCompletionDate = resolved.iso;
+      covered.push(`needed by ${resolved.iso}`);
+    }
+  }
+  const hold = text.match(/\b(?:cannot|can't) go live until\s+([^.]+)/i);
+  if (hold && !fieldFilled(draft, "Go-live hold")) {
+    setField(draft, "Go-live hold", hold[1].replace(/\s+/g, " ").trim());
+    covered.push("the go-live hold");
+  }
+  const only = text.trim().replace(/[.!]+$/, "");
+  if (!fieldFilled(draft, "Public or private") && /^(public|private|noindex)$/i.test(only)) {
+    setField(draft, "Public or private", /private|noindex/i.test(only) ? "private" : "public");
+  }
+  const under = only.match(/^under\s+(.{2,40})$/i);
+  if (under && !fieldFilled(draft, "Where it appears")) setField(draft, "Where it appears", under[1].trim());
+  return covered;
+}
+
+function looksLikePageCopy(text: string): boolean {
+  const clean = text.replace(/<https?:\/\/[^>]+>/g, " ").trim();
+  if (clean.length < 40) return false;
+  return /\brules?\b|\bpromo\s*code\b|\bincludes\b|\n/i.test(clean);
+}
+
+function extractChange(text: string): string | undefined {
+  const fromTo = text.match(/\bfrom\s+(.{2,40}?)\s+to\s+(.{2,40})/i);
+  if (fromTo) return `From ${fromTo[1].trim()} to ${fromTo[2].trim()}`;
+  const next = text.match(/\b(?:change|update|edit)(?:\s+\w+){0,6}\s+to\s+(.{2,60})/i);
+  if (next) return next[0].replace(/\s+/g, " ").trim();
+  const price = text.match(/\bnew\s+(?:price|discount|rate)\s*(?:is|:)?\s*(.{2,40})/i);
+  if (price) return price[0].replace(/\s+/g, " ").trim();
+  return undefined;
+}
+
+function priceBesideUrl(text: string, url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  const rest = text.replace(url, " ").replace(/<https?:\/\/[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  if (rest.length < 8 || rest.length > 160) return undefined;
+  if (!/\d|%|\$/.test(rest)) return undefined;
+  return rest;
+}
+
+function rememberImageAnswer(draft: BriefDraft): void {
+  const images = (draft.attachments ?? []).filter((file) => {
+    const name = `${file.name ?? ""} ${file.fileName ?? ""} ${file.mimetype ?? ""} ${file.ref ?? ""}`;
+    return /image\/|\.(?:png|jpe?g|webp|gif)(?:$|[?#\s])/i.test(name);
+  });
+  if (images.length === 0 || fieldFilled(draft, "Banner or photo")) return;
+  const names = images.map((file) => file.name || file.fileName || file.ref).filter((name): name is string => Boolean(name));
+  if (names.length > 0) setField(draft, "Banner or photo", names.join(", "));
+}
+
+function offerTitle(draft: BriefDraft): string | undefined {
+  const url = draft.followUps?.URL ?? "";
+  const slug = titleFromUrl(url);
+  if (slug) return slug;
+  const copy = draft.followUps?.["Exact copy"] ?? draft.notes ?? "";
+  const bold = copy.match(/^\s*\*([^*\n]{2,40})\*/);
+  if (bold && !/rules|includes|promo/i.test(bold[1])) return bold[1].trim();
+  return undefined;
+}
+
+function titleFromUrl(url: string): string | undefined {
+  const path = url.split("?")[0].replace(/\/+$/, "");
+  const slug = path.split("/").pop() ?? "";
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(slug)) return undefined;
+  if (/^(index|home|offers?|pages?)$/i.test(slug)) return undefined;
+  return slug.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(" ");
+}
+
+function genericRequestName(name: string | undefined): boolean {
+  if (!name?.trim()) return true;
+  return /\b(promo|pricing|page edit|website|group promo|edit)\b/i.test(name);
 }

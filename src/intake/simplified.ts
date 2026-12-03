@@ -16,6 +16,7 @@ import {
 } from "./hard-path.js";
 import type { BriefDraft, RequestType } from "./types.js";
 import {
+  absorbWebAnswers,
   isWebChangeRequest,
   nextWebQuestion,
   planWorkSteps,
@@ -159,10 +160,13 @@ function advanceWebChange(state: SimplifiedState, today: Date): SimplifiedResult
   draft.approver = "Elizabeth Van Bergen";
   delete draft.rushBlock;
   delete draft.workflowOwner;
+  absorbWebAnswers(draft, [draft.notes ?? "", draft.requestName ?? "", ...Object.values(draft.followUps ?? {})], today);
   const ask = nextWebQuestion(draft, today);
   if (ask) {
     state.phase = "collecting";
-    return { kind: "task_question", id: ask.id, prompt: ask.prompt };
+    const note = draft.webCoveredNote;
+    delete draft.webCoveredNote;
+    return { kind: "task_question", id: ask.id, prompt: note ? `${note} ${ask.prompt}` : ask.prompt };
   }
   draft.workSteps = planWorkSteps(draft);
   const priority = priorityFor(draft, today);
