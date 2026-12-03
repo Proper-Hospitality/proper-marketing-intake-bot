@@ -59,8 +59,8 @@ function pageDraft(extra: Partial<BriefDraft> = {}): BriefDraft {
   };
 }
 
-describe("web and marketing change requests", () => {
-  it("routes simplified Web and Marketing onto the web lane and leaves the other paths alone", () => {
+describe("web requests", () => {
+  it("routes simplified Web onto the web lane and leaves Marketing on the existing path", () => {
     const bug = simplified("C:bug");
     const asked = applyAnswers(bug, {
       requestType: "Web",
@@ -73,29 +73,35 @@ describe("web and marketing change requests", () => {
     expect(bug.draft.approver).toBe("Elizabeth Van Bergen");
     expect(isWebChangeRequest(bug.draft)).toBe(true);
 
-    const offer = simplified("C:offer");
-    const offerAsk = applyAnswers(offer, {
-      requestType: "Marketing",
-      taskType: "Offers",
-      requestName: "Holiday offer",
-      properties: ["SMP"],
-      notes: "Swap the holiday offer on the site for guests this winter.",
-    }, MONDAY);
-    expect(offerAsk.kind).toBe("task_question");
-    if (offerAsk.kind === "task_question") {
-      expect(offerAsk.prompt).toMatch(/5 working days/);
-      expect(offerAsk.prompt).not.toMatch(/DeeDee|Koral|brand manager/i);
+    const marketingTypes = [
+      "Marketing Plan",
+      "Reporting",
+      "Offers",
+      "Programming & Activations",
+      "Copy Writing",
+      "Listing Health",
+      "Admin / Set Up",
+      "Check Brief",
+    ];
+    for (const taskType of marketingTypes) {
+      const state = simplified(`C:${taskType}`);
+      const outcome = applyAnswers(state, {
+        requestType: "Marketing",
+        taskType,
+        requestName: "Holiday offer",
+        properties: ["SMP"],
+        notes: "Swap the holiday offer on the site for guests this winter.",
+      }, MONDAY);
+      expect(state.draft.webLane).toBeUndefined();
+      expect(state.draft.approver).not.toBe("Elizabeth Van Bergen");
+      expect(isWebChangeRequest(state.draft)).toBe(false);
+      if (taskType === "Offers") {
+        expect(outcome.kind).toBe("hard_question");
+        if (outcome.kind === "hard_question") {
+          expect(outcome.notice).toBe("This is a new request, so it needs approval from <@U0B6N3RE23T>.");
+        }
+      }
     }
-
-    const check = simplified("C:check");
-    applyAnswers(check, {
-      requestType: "Marketing",
-      taskType: "Check Brief",
-      requestName: "Brief check",
-      properties: ["SMP"],
-      notes: "Please check this brief before it is sent to the team.",
-    }, MONDAY);
-    expect(check.draft.webLane).toBeUndefined();
 
     const email = simplified("C:email");
     const hard = applyAnswers(email, {
@@ -178,8 +184,7 @@ describe("web and marketing change requests", () => {
     ]);
 
     const email = pageDraft({
-      requestType: "Marketing",
-      taskType: "Offers",
+      taskType: "SEO",
       notes: "Klaviyo newsletter for the holiday offer.",
       copyReady: false,
       designNeeded: true,

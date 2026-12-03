@@ -7,7 +7,7 @@ export const SECTION_GID = "1217518666052136";
 export const WORKSPACE_GID = "361605662576941";
 
 /**
- * Web Requests board. Simplified Web and Marketing change requests are created here.
+ * Web Requests board. Simplified Web requests are created here. Marketing stays on the existing path.
  * Statuses are sections. The bot never moves a task to Done.
  */
 export const WEB_REQUESTS_PROJECT_GID = "1220687406141031";

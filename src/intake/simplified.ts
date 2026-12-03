@@ -108,6 +108,7 @@ export function routeSimplified(state: SimplifiedState, today = new Date(), env:
   }
   if (!draft.requestType || !draft.taskType) return undefined;
 
+  if (draft.requestType !== "Web") delete draft.webLane;
   if (isWebChangeRequest(draft)) return advanceWebChange(state, today);
 
   if (needsReportingLane(draft.requestType, draft.taskType) && !draft.reportingLane) {
