@@ -87,6 +87,23 @@ export interface BriefDraft {
   companionTaskType?: string;
   /** Set only for a simplified thread. Classic drafts leave this unset. */
   intakeFlow?: "classic" | "simplified";
+  /**
+   * Simplified Web request, filed on the Web Requests board.
+   * Marketing, Creative, CRM, and Social leave this unset.
+   */
+  webLane?: boolean;
+  /** High when the needed-by date is inside a named lead time. Otherwise unset. */
+  webPriority?: "High";
+  /** Board section this request was filed into. */
+  webSection?: "needs_info" | "new";
+  /** Brief fields the requester said they will send later. The task stays in Needs info. */
+  webDeferred?: string[];
+  /** Last triage text shown, so the confirm button is not rebuilt when nothing changed. */
+  webTriage?: string;
+  /** Planned work steps, creative first. */
+  workSteps?: string[];
+  /** Steps a person said were finished. The bot does not mark them Done in Asana. */
+  workStepsDone?: string[];
 }
 
 export const ATTACHMENT_KINDS = ["menu_or_brochure", "photo", "page_content", "context", "email_slice", "post_asset"] as const;

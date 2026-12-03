@@ -16,6 +16,14 @@ import {
 } from "./hard-path.js";
 import type { BriefDraft, RequestType } from "./types.js";
 import {
+  isWebChangeRequest,
+  nextWebQuestion,
+  planWorkSteps,
+  priorityFor,
+  webSectionFor,
+  webTriageText,
+} from "./web-requests.js";
+import {
   concreteApprover,
   hardRequestsCreateAsana,
   inferNovelty,
@@ -85,7 +93,9 @@ export function routeSimplified(state: SimplifiedState, today = new Date(), env:
       createsTask: hardRequestsCreateAsana(env),
     };
   }
-  if (SKIP_PHASES.has(state.phase)) return undefined;
+  if (SKIP_PHASES.has(state.phase) && !(state.draft.webLane && state.phase === "awaiting_confirm")) {
+    return undefined;
+  }
 
   const draft = state.draft;
   if (draft.requestType === "Creative" && draft.taskType === "Pop Up") {
@@ -97,6 +107,9 @@ export function routeSimplified(state: SimplifiedState, today = new Date(), env:
     return undefined;
   }
   if (!draft.requestType || !draft.taskType) return undefined;
+
+  if (draft.requestType !== "Web") delete draft.webLane;
+  if (isWebChangeRequest(draft)) return advanceWebChange(state, today);
 
   if (needsReportingLane(draft.requestType, draft.taskType) && !draft.reportingLane) {
     const inferred = inferReportingLane(matchText(draft));
@@ -138,6 +151,31 @@ export function routeSimplified(state: SimplifiedState, today = new Date(), env:
   }
 
   return advanceHard(state, workflow, today);
+}
+
+function advanceWebChange(state: SimplifiedState, today: Date): SimplifiedResult {
+  const draft = state.draft;
+  draft.webLane = true;
+  draft.approver = "Elizabeth Van Bergen";
+  delete draft.rushBlock;
+  delete draft.workflowOwner;
+  const ask = nextWebQuestion(draft, today);
+  if (ask) {
+    state.phase = "collecting";
+    return { kind: "task_question", id: ask.id, prompt: ask.prompt };
+  }
+  draft.workSteps = planWorkSteps(draft);
+  const priority = priorityFor(draft, today);
+  if (priority === "High") draft.webPriority = "High";
+  else delete draft.webPriority;
+  draft.webSection = webSectionFor(draft);
+  const text = webTriageText(draft, today);
+  if (state.phase !== "awaiting_confirm" || draft.webTriage !== text) {
+    state.confirmVersion += 1;
+    draft.webTriage = text;
+  }
+  state.phase = "awaiting_confirm";
+  return { kind: "hard_ready", text };
 }
 
 function advanceHard(

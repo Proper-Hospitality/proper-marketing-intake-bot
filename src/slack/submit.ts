@@ -1,4 +1,13 @@
-import { addDependencies, addTaskComment, addTaskFollowers, createIntakeTask, userFacingAsanaError } from "../intake/asana.js";
+import { addDependencies, addTaskComment, addTaskFollowers, createIntakeTask, createWebRequestTask, userFacingAsanaError } from "../intake/asana.js";
+import { WEB_REQUESTS_PROJECT_GID } from "../intake/catalog.js";
+import {
+  isWebChangeRequest,
+  nextWebQuestion,
+  priorityGidFor,
+  sectionGidFor,
+  webDescription,
+  webFiledText,
+} from "../intake/web-requests.js";
 import { companionDraft, dependencyPlan } from "../intake/dependencies.js";
 import { searchWorkspaceUsers } from "../tasks/complete.js";
 import { emailFallbackFile } from "../intake/email/attach.js";
@@ -72,18 +81,25 @@ export async function submitConfirmedBrief(input: {
   if (state.confirmVersion !== input.version) {
     return { text: "That confirm button is out of date. Ask for a fresh summary and use the new Confirm button." };
   }
-  if (state.phase !== "awaiting_confirm" && !(state.taskGid && state.fieldsApplied < 3)) {
+  const web = isWebChangeRequest(state.draft);
+  const retrying = Boolean(state.taskGid) && (web ? state.phase === "submitting" : state.fieldsApplied < 3);
+  if (state.phase !== "awaiting_confirm" && !retrying) {
     return { text: "There's no brief waiting to be filed. Tell me what you need and I'll collect it first." };
   }
-  if (state.draft.rushBlock && state.draft.rushApprovedFor !== state.draft.requestedCompletionDate) {
+  if (!web && state.draft.rushBlock && state.draft.rushApprovedFor !== state.draft.requestedCompletionDate) {
     return { text: rushBlockedText(rushApproverFor(state.draft.properties).name) };
   }
-  if (!isReadyToConfirm(state.draft)) {
+  if (web) {
+    if (!state.draft.requestType || !state.draft.taskType || !state.draft.properties?.length || !isFilledName(state.draft.requestName)) {
+      return { text: "The brief is missing a property or a title, so I didn't create a task." };
+    }
+  } else if (!isReadyToConfirm(state.draft)) {
     return { text: "The brief is missing something, so I didn't create a task. Tell me what to change and I'll show a new summary." };
   }
 
   state.phase = "submitting";
   await input.store.saveConversation(state);
+  if (web) return submitWebChange(input);
   try {
     const loaded = await loadSlackAttachments({
       draft: state.draft,
@@ -195,6 +211,95 @@ export function filedConfirmation(draft: Parameters<typeof taskName>[0], taskUrl
   const names = [...new Set(attachedNames.map((name) => stripFileEcho(name)).filter((name) => name && !/slack\.com\/files/i.test(name)))];
   if (names.length > 0) lines.push(`Attached: ${names.join(", ")}.`);
   return lines.join("\n");
+}
+
+function isFilledName(value: string | undefined): boolean {
+  return Boolean(value && value.trim());
+}
+
+async function submitWebChange(input: {
+  state: ConversationState;
+  store: Store;
+  token: string;
+  fetchImpl?: typeof fetch;
+  slackThread?: string;
+  slackToken?: string;
+}): Promise<{ text: string }> {
+  const state = input.state;
+  const draft = state.draft;
+  const section = draft.webSection === "needs_info" ? "needs_info" : "new";
+  draft.webSection = section;
+  try {
+    const loaded = await loadSlackAttachments({
+      draft,
+      slackToken: input.slackToken,
+      fetchImpl: input.fetchImpl,
+      alreadyUploaded: state.uploadedSlackFileIds,
+    });
+    const result = await createWebRequestTask({
+      name: taskName(draft),
+      notes: webDescription(draft, input.slackThread),
+      projectGid: WEB_REQUESTS_PROJECT_GID,
+      sectionGid: sectionGidFor(section),
+      dueOn: draft.requestedCompletionDate,
+      requestType: draft.requestType as NonNullable<typeof draft.requestType>,
+      taskType: draft.taskType as string,
+      properties: draft.properties ?? [],
+      priorityGid: priorityGidFor(draft),
+      leadTimeComment: draft.webPriority === "High"
+        ? `Lead time is short. Needed by ${draft.requestedCompletionDate ?? "the requested date"}, so Priority is High.`
+        : undefined,
+      token: input.token,
+      existingTaskGid: state.taskGid,
+      fetchImpl: input.fetchImpl,
+      onProgress: async (progress) => {
+        state.taskGid = progress.taskGid;
+        state.fieldsApplied = progress.fieldsApplied;
+        await input.store.saveConversation(state);
+      },
+    });
+    state.phase = "submitted";
+    state.taskGid = result.taskGid;
+    state.taskUrl = result.permalinkUrl;
+    state.fieldsApplied = 4;
+    const followers = [...(draft.alsoNotify ?? [])];
+    if (draft.requesterName) followers.unshift(draft.requesterName);
+    else if (draft.requesterEmail) followers.unshift(draft.requesterEmail);
+    await addNamedFollowers({
+      token: input.token,
+      taskGid: result.taskGid,
+      names: followers,
+      fetchImpl: input.fetchImpl,
+    });
+    const uploaded = await uploadLoadedAttachments({
+      taskGid: result.taskGid,
+      asanaToken: input.token,
+      files: loaded.loaded,
+      fetchImpl: input.fetchImpl,
+    });
+    if (uploaded.uploaded.length > 0) {
+      state.uploadedSlackFileIds = [...(state.uploadedSlackFileIds ?? []), ...uploaded.uploaded];
+    }
+    await input.store.saveConversation(state);
+    const next = section === "needs_info" ? nextWebQuestion(draft) : undefined;
+    if (next) {
+      state.lastAskedId = next.id;
+      state.lastAskedLabel = next.prompt;
+      await input.store.saveConversation(state);
+    }
+    const filed = webFiledText(draft, result.permalinkUrl);
+    return { text: next ? `${filed}\n${next.prompt}` : filed };
+  } catch (error) {
+    console.error(JSON.stringify({ msg: "web_request_submit_failed", error: userFacingAsanaError(error) }));
+    state.phase = state.taskGid ? "submitting" : "awaiting_confirm";
+    await input.store.saveConversation(state);
+    const created = state.taskUrl || (state.taskGid ? `https://app.asana.com/0/${WEB_REQUESTS_PROJECT_GID}/${state.taskGid}` : "");
+    return {
+      text: created
+        ? `I created the Web Requests task but couldn't finish the fields. I didn't assign an owner.\n${created}\n${userFacingAsanaError(error)}`
+        : `I couldn't file this on Web Requests. No task was created.\n${userFacingAsanaError(error)}`,
+    };
+  }
 }
 
 function attachmentFileName(file: { name?: string; fileName?: string; ref?: string }): string | undefined {

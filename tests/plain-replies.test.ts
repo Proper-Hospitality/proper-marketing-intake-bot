@@ -54,12 +54,11 @@ describe("plain simplified questions", () => {
       }]),
       today: MONDAY,
     });
-    expect(first.text).toBe(
-      "Got it, a page edit on the SMB site to update the group promo pricing. What's the link to the current page, and what should the new pricing text (copy) say?",
-    );
+    expect(first.text).toBe("What's the page link, and the exact headline, subhead, and body?");
     expect(first.text).not.toMatch(/Thank you for your request|We need:|I have this so far|•/);
     expect(first.text).not.toMatch(JARGON);
     expect(first.text.length).toBeLessThanOrEqual(MESSAGE_LIMIT);
+    expect(first.confirm).toBeUndefined();
 
     const second = await runIntakeTurn({
       state,
@@ -68,56 +67,12 @@ describe("plain simplified questions", () => {
       llm: scripted([{ type: "text", text: "should not be used" }]),
       today: MONDAY,
     });
-    expect(second.text).toBe("What images or photos should we use? Attach them here, share a link, or say none.");
-    expect(second.text).not.toMatch(/\bassets\b/i);
+    expect(second.text).toBe("When do you need this? Page Edit usually takes about 3 working days.");
     expect(second.text.length).toBeLessThanOrEqual(MESSAGE_LIMIT);
     expect(state.draft.followUps?.URL).toBe("https://www.properhotel.com/shelborne/groups");
-    expect(state.draft.followUps?.["Page Change Details (exact copy provided, if required)"]).toContain("$199");
-    expect(state.draft.designNeeded).toBeUndefined();
-
-    const photos = await runIntakeTurn({
-      state,
-      userText: "none",
-      slackUser: ELENA,
-      llm: scripted([{ type: "text", text: "should not be used" }]),
-      today: MONDAY,
-    });
-    expect(photos.text).toBe("Do you need design help? If not, say no.");
-    expect(state.draft.assets).toEqual(["none"]);
-
-    const design = await runIntakeTurn({
-      state,
-      userText: "no",
-      slackUser: ELENA,
-      llm: scripted([{ type: "text", text: "should not be used" }]),
-      today: MONDAY,
-    });
-    expect(design.text).toBe("What should come down, and where should this sit on the page?");
-    expect(state.draft.designNeeded).toBe(false);
-
-    const replaces = await runIntakeTurn({
-      state,
-      userText: "It replaces the current group promo price on that page.",
-      slackUser: ELENA,
-      llm: scripted([{ type: "text", text: "should not be used" }]),
-      today: MONDAY,
-    });
-    expect(replaces.text).toBe("When does it need to be live? Page edits usually take about 3 working days.");
-
-    const third = await runIntakeTurn({
-      state,
-      userText: "December 15",
-      slackUser: ELENA,
-      llm: scripted([{ type: "text", text: "should not be used" }]),
-      today: MONDAY,
-    });
-    expect(third.text).toBe(
-      "I can file this SMB website change for the group promo pricing, live Dec 15. Click Confirm and I'll create the task.",
-    );
-    expect(third.text).not.toMatch(/Page Edit|Creative|assets|copy|CTA|deliverable/i);
-    expect(third.text).not.toMatch(/•|We need:/);
-    expect(third.text.length).toBeLessThanOrEqual(MESSAGE_LIMIT);
-    expect(third.confirm?.version).toBeGreaterThan(0);
+    expect(state.draft.followUps?.["Exact copy"]).toContain("$199");
+    expect(state.draft.webLane).toBe(true);
+    expect(second.confirm).toBeUndefined();
   });
 
   it("leaves the classic checklist alone", async () => {

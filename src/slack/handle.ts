@@ -1,4 +1,5 @@
 import { assignIntakeFlow } from "../intake/flow-switch.js";
+import { isWebChangeRequest, webConfirmAllowed, webConfirmRefusal } from "../intake/web-requests.js";
 import { approveHardBrief } from "../intake/simplified.js";
 import { FORM_URL } from "../intake/catalog.js";
 import { markEmailSlices } from "../intake/attachments.js";
@@ -162,6 +163,7 @@ export async function handleConfirmAction(deps: {
   channel: string;
   messageTs: string;
   threadTs?: string;
+  userId?: string;
 }): Promise<void> {
   const key = conversationKeyFromAction(action.channel, action.threadTs);
   const lockId = `confirm:${key}:${action.version}`;
@@ -226,6 +228,17 @@ export async function handleConfirmAction(deps: {
       });
       return;
     }
+    if (isWebChangeRequest(state.draft) && !webConfirmAllowed(action.userId)) {
+      await deps.store.releaseEvent(lockId);
+      const text = webConfirmRefusal();
+      await deps.slack.postMessage({
+        channel: action.channel,
+        threadTs: action.threadTs,
+        text,
+        blocks: messageBlocks(text),
+      });
+      return;
+    }
     if (state.draft.rushBlock && state.draft.rushApprovedFor !== state.draft.requestedCompletionDate) {
       const text = rushBlockedText(rushApproverFor(state.draft.properties).name);
       await deps.slack.postMessage({
@@ -236,11 +249,14 @@ export async function handleConfirmAction(deps: {
       });
       return;
     }
+    const filing = isWebChangeRequest(state.draft)
+      ? "Filing this on Web Requests. I won't assign an owner."
+      : "Filing this on the New Intake Board.";
     await deps.slack.updateMessage({
       channel: action.channel,
       ts: action.messageTs,
-      text: "Filing this on the New Intake Board.",
-      blocks: messageBlocks("Filing this on the New Intake Board."),
+      text: filing,
+      blocks: messageBlocks(filing),
     });
     const thread = action.threadTs ?? action.messageTs;
     if (state.channel && state.threadTs) {

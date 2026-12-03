@@ -365,9 +365,10 @@ function readThreadAction(body: unknown): { channel: string; messageTs: string; 
   return { channel, messageTs, threadTs: record.message?.thread_ts };
 }
 
-function readAction(body: unknown): { version: number; channel: string; messageTs: string; threadTs?: string } | undefined {
+function readAction(body: unknown): { version: number; channel: string; messageTs: string; threadTs?: string; userId?: string } | undefined {
   if (!body || typeof body !== "object") return undefined;
   const record = body as {
+    user?: { id?: string };
     channel?: { id?: string };
     message?: { ts?: string; thread_ts?: string };
     actions?: Array<{ value?: string }>;
@@ -376,5 +377,5 @@ function readAction(body: unknown): { version: number; channel: string; messageT
   const messageTs = record.message?.ts;
   const version = Number(record.actions?.[0]?.value);
   if (!channel || !messageTs || !Number.isFinite(version)) return undefined;
-  return { version, channel, messageTs, threadTs: record.message?.thread_ts };
+  return { version, channel, messageTs, threadTs: record.message?.thread_ts, userId: record.user?.id };
 }
