@@ -969,6 +969,7 @@ function fileNames(draft: BriefDraft): string[] {
 
 function absorbOneWebAnswer(draft: BriefDraft, text: string, today: Date): string[] {
   const covered: string[] = [];
+  const plain = plainCopy(text);
   const urls = captureUrls(text).filter((url) => !isFigmaLink(url));
   if (urls[0] && !fieldFilled(draft, "URL")) {
     setField(draft, "URL", urls[0]);
@@ -978,36 +979,41 @@ function absorbOneWebAnswer(draft: BriefDraft, text: string, today: Date): strin
   if (urls[0] && !fieldFilled(draft, "Where it appears") && /\/offers\//i.test(urls[0])) {
     setField(draft, "Where it appears", "Offers");
   }
-  const promo = text.match(/\bpromo(?:tion)?\s*code\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,20})/i);
+  const place = plain.match(/\b(?:under|on|in)\s+(?:the\s+)?(offers?|happenings|homepage|home page)(?:\s+page)?\b/i);
+  if (place && !fieldFilled(draft, "Where it appears") && place[1].length > 3) {
+    setField(draft, "Where it appears", place[1].replace(/\b\w/g, (letter) => letter.toUpperCase()));
+  }
+  const promo = plain.match(/\b(?:promo(?:tion)?|rate)\s*code\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,20})/i);
   if (promo && !fieldFilled(draft, "Promo or rate code")) {
     const code = promo[1].toUpperCase();
     setField(draft, "Promo or rate code", code);
     covered.push(`promo code ${code}`);
   }
-  const rules = text.match(/\brules?\s*(?:&|and)?\s*restrictions?\s*:\s*([\s\S]+)/i);
+  const rules = extractRules(plain);
   if (rules && !fieldFilled(draft, "Rules and restrictions")) {
-    setField(draft, "Rules and restrictions", rules[1].replace(/\s+/g, " ").trim());
+    setField(draft, "Rules and restrictions", rules);
     covered.push("the rules");
   }
-  if (!copyFilled(draft) && looksLikePageCopy(text)) {
+  if (!copyFilled(draft) && looksLikePageCopy(plain)) {
     setField(draft, "Exact copy", text.trim());
     if (draft.copyReady === undefined) draft.copyReady = true;
   }
-  const percents = conflictingPercents(text);
+  const percents = conflictingPercents(plain);
   if (percents.length === 1 && !fieldFilled(draft, "What's changing")) {
     setField(draft, "What's changing", `${percents[0]}% off`);
     covered.push(`${percents[0]}% off`);
   }
-  const money = text.match(/\$\s?\d+(?:,\d{3})*(?:\.\d{2})?/);
+  const money = plain.match(/\$\s?\d+(?:,\d{3})*(?:\.\d{2})?/);
   if (money && percents.length === 0 && !fieldFilled(draft, "What's changing")) {
-    setField(draft, "What's changing", money[0].replace(/\s+/g, ""));
-    covered.push(money[0].replace(/\s+/g, ""));
+    const amount = money[0].replace(/\s+/g, "");
+    setField(draft, "What's changing", amount);
+    covered.push(amount);
   }
-  const change = extractChange(text);
+  const change = extractChange(plain);
   if (change && !fieldFilled(draft, "What's changing")) setField(draft, "What's changing", change);
-  const priceAside = priceBesideUrl(text, urls[0]);
+  const priceAside = priceBesideUrl(plain, urls[0]);
   if (priceAside && !fieldFilled(draft, "What's changing")) setField(draft, "What's changing", priceAside);
-  const needed = text.match(/\b(?:needed by|need this by|due(?: date)?(?: is| on|:)?)\s+([A-Za-z0-9, ]{3,40})/i);
+  const needed = plain.match(/\b(?:needed by|need this by|due(?: date)?(?: is| on|:)?)\s+([A-Za-z0-9, ]{3,40})/i);
   if (needed && !draft.requestedCompletionDate) {
     const resolved = extractDueDate(needed[1], today, { expectingDate: true });
     if (resolved) {
@@ -1015,18 +1021,60 @@ function absorbOneWebAnswer(draft: BriefDraft, text: string, today: Date): strin
       covered.push(`needed by ${resolved.iso}`);
     }
   }
-  const hold = text.match(/\b(?:cannot|can't) go live until\s+([^.]+)/i);
+  const hold = plain.match(/\b(?:cannot|can't|do not|don't) go live until\s+([^.]+)/i);
   if (hold && !fieldFilled(draft, "Go-live hold")) {
     setField(draft, "Go-live hold", hold[1].replace(/\s+/g, " ").trim());
     covered.push("the go-live hold");
   }
-  const only = text.trim().replace(/[.!]+$/, "");
+  const only = plain.trim().replace(/[.!]+$/, "");
   if (!fieldFilled(draft, "Public or private") && /^(public|private|noindex)$/i.test(only)) {
     setField(draft, "Public or private", /private|noindex/i.test(only) ? "private" : "public");
+  } else if (!fieldFilled(draft, "Public or private") && /\b(?:noindex|private page|page is private)\b/i.test(plain)) {
+    setField(draft, "Public or private", "private");
+  } else if (!fieldFilled(draft, "Public or private") && /\b(?:public page|page is public)\b/i.test(plain)) {
+    setField(draft, "Public or private", "public");
   }
   const under = only.match(/^under\s+(.{2,40})$/i);
   if (under && !fieldFilled(draft, "Where it appears")) setField(draft, "Where it appears", under[1].trim());
   return covered;
+}
+
+/** Slack stores & as &amp; and wraps labels in *bold*. Match on the readable text. */
+function plainCopy(text: string): string {
+  return text
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, "\"")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\*([^*\n]+)\*/g, "$1");
+}
+
+const RULE_HEADING = /\b(?:rules?(?:\s*(?:&|and)\s*restrictions?)?|restrictions?|terms(?:\s*(?:&|and)\s*conditions)?|fine print)\s*[:\-–—]\s*([\s\S]+)/i;
+const RULE_CUE = /\b(?:blackout|not combinable|cannot be combined|can't be combined|can ?not be combined|excludes?|exclusions?|fine print|subject to|valid (?:on|for|through)|restrictions?|terms and conditions|resort fee applies)\b/i;
+
+function extractRules(plain: string): string | undefined {
+  const headed = plain.match(RULE_HEADING);
+  if (headed?.[1]) {
+    const body = squash(headed[1]);
+    if (body.length >= 8 && !/^(none|no|n\/a|no restrictions)$/i.test(body)) return body;
+  }
+  const lines = plain.split(/\n/).map((line) => line.replace(/^[•\-*]\s*/, "").trim()).filter(Boolean);
+  const hits = lines.filter((line) => RULE_CUE.test(line));
+  if (hits.length > 0) {
+    const body = squash(hits.join(" "));
+    if (body.length >= 8) return body;
+  }
+  const sentence = plain.match(/[^.!\n]*\b(?:blackout|not combinable|cannot be combined|can't be combined|excludes?|fine print|subject to availability)\b[^.!\n]*/i);
+  if (sentence?.[0]) {
+    const body = squash(sentence[0]);
+    if (body.length >= 8) return body;
+  }
+  return undefined;
+}
+
+function squash(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function looksLikePageCopy(text: string): boolean {

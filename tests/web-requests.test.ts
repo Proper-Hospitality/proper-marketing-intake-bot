@@ -386,7 +386,7 @@ const GATHERING_COPY = [
   "*Includes:*",
   "• Up to 40% off your stay",
   "• Promo Code: Q5SALE",
-  "*Rules & Restrictions:* Applicable on stay of 2 nights or more. Cancel or modify your reservation by 4 PM (hotel time), at least 3 days before arrival.",
+  "*Rules &amp; Restrictions:* Applicable on stay of 2 nights or more. Cancel or modify your reservation by 4 PM (hotel time), at least 3 days before arrival, to avoid a one-night room and tax charge. Promotion is subject to blackout dates and availability. The promotion cannot be combined with any other offer or applied to existing bookings. Offer may be terminated at any time. Resort Fee applies.",
 ].join("\n");
 
 describe("Elena's page-edit thread", () => {
@@ -482,6 +482,63 @@ describe("Elena's page-edit thread", () => {
     expect(state.draft.followUps?.["Promo or rate code"]).toBe("WINTER25");
     expect(state.draft.requestedCompletionDate).toBe("2026-12-15");
   });
+
+  it("does not ask for rules again when they are in the copy, including Slack bold and bullets", async () => {
+    const copies = [
+      GATHERING_COPY,
+      [
+        "Gathering Season is on https://shelborne.com/offers/gathering-season",
+        "• Valid on stays of 2 nights or more",
+        "• Excludes holiday weekends",
+        "• Fine print: resort fee applies and the offer is not combinable",
+      ].join("\n"),
+      "Book Gathering Season at https://shelborne.com/offers/gathering-season. Up to 20% off. Blackout dates apply and this offer is not combinable with other promotions.",
+    ];
+    for (const copy of copies) {
+      const state = simplified(`C:rules:${copy.length}`);
+      state.phase = "collecting";
+      state.lastAskedId = "web:details";
+      state.draft = {
+        intakeFlow: "simplified",
+        webLane: true,
+        requestType: "Web",
+        taskType: "Page Edit",
+        properties: ["SMB"],
+        requestName: "Group promo pricing",
+        notes: "i want to edit the pricing of the group promo at smb website",
+      };
+      const said: string[] = [];
+      let text = copy;
+      for (let step = 0; step < 10; step += 1) {
+        const reply = await runIntakeTurn({
+          state,
+          userText: text,
+          slackUser: { id: "U1", name: "Elena Ruiz" },
+          llm: { async complete() { throw new Error("the model must not re-ask"); } },
+          today: MONDAY,
+        });
+        said.push(reply.text);
+        expect(reply.text).not.toMatch(/rules or restrictions/i);
+        if (reply.confirm) break;
+        text = answerFor(reply.text);
+      }
+      expect(state.draft.followUps?.["Rules and restrictions"]).toMatch(/blackout|valid on|not combinable|2 nights|resort fee/i);
+      expect(said.join("\n")).not.toMatch(/Any rules or restrictions/i);
+    }
+  });
+
+function answerFor(prompt: string): string {
+  if (/page link/i.test(prompt)) return "https://shelborne.com/offers/gathering-season";
+  if (/what is changing/i.test(prompt)) return "new discount";
+  if (/which number/i.test(prompt)) return "40%";
+  if (/when do you need/i.test(prompt)) return "december 11th";
+  if (/who else/i.test(prompt)) return "none";
+  if (/banner or photo/i.test(prompt)) return "none";
+  if (/hold on going live/i.test(prompt)) return "no";
+  if (/public or a private/i.test(prompt)) return "public";
+  if (/where does this sit/i.test(prompt)) return "under offers";
+  return "none";
+}
 
   it("counts an image upload with no text as the banner", async () => {
     const state = simplified("C:image");
